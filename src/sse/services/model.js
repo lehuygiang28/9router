@@ -93,6 +93,16 @@ export async function getComboModels(modelStr) {
   return null;
 }
 
+/**
+ * Get a combo's round-robin shares
+ * @returns {Promise<(number|null)[]|null>} Shares aligned with the combo models, or null
+ */
+export async function getComboModelWeights(modelStr) {
+  if (modelStr.includes("/")) return null;
+  const combo = await getComboByName(modelStr);
+  return combo?.modelWeights || null;
+}
+
 // A bare `claude-*` id infers provider "anthropic" (API key). When no anthropic
 // connection is active but a Claude OAuth connection is, use "claude" instead of
 // failing with "No active credentials for provider: anthropic" (same idea as the
