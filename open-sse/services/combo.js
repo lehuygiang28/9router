@@ -8,6 +8,7 @@ import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { parseModel } from "./model.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
 import { peekStreamForContent, reconstructStream, isNoRetryFinish } from "./emptyFailover.js";
+import { effectiveWeights } from "./comboWeights.js";
 import {
   getStickyComboModel,
   setStickyComboModel,
@@ -109,6 +110,12 @@ export function reorderByCapabilities(models, required) {
  * @type {Map<string, { index: number, consecutiveUseCount: number }>}
  */
 const comboRotationState = new Map();
+
+/**
+ * Smooth weighted round-robin cursor per combo
+ * @type {Map<string, { signature: string, current: number[], pick: number|null, useCount: number }>}
+ */
+const comboWeightedRotation = new Map();
 
 // Trailing run of items after the last assistant/model turn = the current user
 // turn. It may span several messages (e.g. text + image split across blocks),
@@ -220,21 +227,63 @@ function rotateModelsFromIndex(models, currentIndex) {
   return rotatedModels;
 }
 
+function stepWeightedCursor(current, scaled, total) {
+  let best = 0;
+  for (let i = 0; i < scaled.length; i++) {
+    current[i] += scaled[i];
+    if (current[i] > current[best]) best = i;
+  }
+  current[best] -= total;
+  return best;
+}
+
+function rotateWeighted(models, members, weights, rotationKey, stickyLimit) {
+  const scaled = weights.map((w) => Math.round(w * 100));
+  const total = scaled.reduce((sum, w) => sum + w, 0);
+  const signature = scaled.join(",");
+  let state = comboWeightedRotation.get(rotationKey);
+  if (!state || state.signature !== signature) {
+    state = { signature, current: scaled.map(() => 0), pick: null, useCount: 0 };
+    comboWeightedRotation.set(rotationKey, state);
+  }
+
+  // Same meaning as the index rotation: one pick serves stickyLimit calls, then the cursor steps.
+  if (state.pick === null) state.pick = stepWeightedCursor(state.current, scaled, total);
+  const pick = state.pick;
+  state.useCount += 1;
+  if (state.useCount >= stickyLimit) {
+    state.pick = null;
+    state.useCount = 0;
+  }
+
+  const ordered = [members[pick], ...members.filter((_, i) => i !== pick)];
+  // Capacity-adapter models are not combo members: keep them out of the lottery, after the members.
+  return [...ordered, ...models.filter((m) => !members.includes(m))];
+}
+
 /**
  * Get rotated model list based on strategy
  * @param {string[]} models - Array of model strings
  * @param {string} comboName - Name of the combo
  * @param {string} strategy - "fallback" or "round-robin"
  * @param {number|string} [stickyLimit=1] - Requests per combo model before switching
+ * @param {(number|null)[]|null} [modelWeights=null] - Round-robin share per member (null = 1)
+ * @param {string[]|null} [weightedMembers=null] - Members `modelWeights` aligns to; defaults to `models`
  * @returns {string[]} Rotated models array
  */
-export function getRotatedModels(models, comboName, strategy, stickyLimit = 1) {
+export function getRotatedModels(models, comboName, strategy, stickyLimit = 1, modelWeights = null, weightedMembers = null) {
   if (!models || models.length <= 1 || strategy !== "round-robin") {
     return models;
   }
 
   const rotationKey = comboName || "__default__";
   const normalizedStickyLimit = normalizeStickyLimit(stickyLimit);
+  const members = Array.isArray(weightedMembers) ? weightedMembers : models;
+  const weights = effectiveWeights(members.length, modelWeights);
+  if (members.length > 1 && weights.some((w) => w !== 1)) {
+    return rotateWeighted(models, members, weights, rotationKey, normalizedStickyLimit);
+  }
+
   const existingState = comboRotationState.get(rotationKey);
   const state = typeof existingState === "number"
     ? { index: existingState, consecutiveUseCount: 0 }
@@ -266,9 +315,11 @@ export function getRotatedModels(models, comboName, strategy, stickyLimit = 1) {
 export function resetComboRotation(comboName) {
   if (comboName) {
     comboRotationState.delete(comboName);
+    comboWeightedRotation.delete(comboName);
     clearStickyComboSession(comboName);
   } else {
     comboRotationState.clear();
+    comboWeightedRotation.clear();
     clearStickyComboSession();
   }
 }
@@ -291,6 +342,18 @@ export function getComboModelsFromData(modelStr, combosData) {
     return combo.models;
   }
   return null;
+}
+
+/**
+ * Get combo round-robin shares from combos data
+ * @param {string} modelStr - Model string to check
+ * @param {Array|Object} combosData - Array of combos or object with combos
+ * @returns {(number|null)[]|null} Shares aligned with the combo models, or null
+ */
+export function getComboModelWeightsFromData(modelStr, combosData) {
+  if (modelStr.includes("/")) return null;
+  const combos = Array.isArray(combosData) ? combosData : (combosData?.combos || []);
+  return combos.find((c) => c.name === modelStr)?.modelWeights || null;
 }
 
 /**
@@ -343,6 +406,8 @@ export function isZeroContentResponse(data) {
  * @param {string} [options.comboName] - Name of the combo (for round-robin tracking)
  * @param {string} [options.comboStrategy] - Strategy: "fallback", "round-robin", or "smart"
  * @param {number|string} [options.comboStickyLimit=1] - Requests per combo model before switching
+ * @param {(number|null)[]|null} [options.modelWeights=null] - Round-robin share per combo member
+ * @param {string[]|null} [options.weightedMembers=null] - Combo members before capacity-adapter augmentation
  * @param {boolean} [options.autoSwitch=true] - Capability auto-switching
  * @param {string|null} [options.sessionId=null] - Client session identifier for prompt cache retention
  * @param {string} [options.smartPolicy="smart"] - Policy: "smart" (adaptive ≥80%), "strict" (lock 1st model), "per-turn", or "custom"
@@ -359,6 +424,8 @@ export async function handleComboChat({
   comboName,
   comboStrategy,
   comboStickyLimit = 1,
+  modelWeights = null,
+  weightedMembers = null,
   autoSwitch = true,
   sessionId = null,
   smartPolicy = "smart",
@@ -448,7 +515,7 @@ export async function handleComboChat({
     }
   } else {
     // Apply rotation strategy if enabled
-    rotatedModels = getRotatedModels(models, comboName, comboStrategy, comboStickyLimit);
+    rotatedModels = getRotatedModels(models, comboName, comboStrategy, comboStickyLimit, modelWeights, weightedMembers);
   }
 
   // Auto-switch: float models that satisfy the request's required capabilities to the front.
