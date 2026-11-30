@@ -1464,10 +1464,8 @@
         "auth": {
           "combined": true,
           "header": "x-api-key",
-          "scheme": "raw",
-          "anthropicVersion": true
-        },
-        "thinkingFormat": "claude-adaptive"
+          "scheme": "raw"
+        }
       },
       {
         "format": "openai-responses",
