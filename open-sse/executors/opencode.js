@@ -15,10 +15,11 @@ import {
   coerceResponsesArguments,
   coerceResponsesOutput,
 } from "../translator/formats/responsesApi.js";
-import { OPENCODE_CLIENT_KIND } from "../config/opencodeClient.js";
-import { getCachedOpencodeUserAgent, warmOpencodeUserAgentCache } from "../utils/opencodeClientVersion.js";
 
-const OPENCODE_CLIENT = OPENCODE_CLIENT_KIND;
+// OpenCode v2 UA shape: opencode/<channel>/<version>/<client>. Upstream rejects
+// the v1 "opencode/1.18.x" form with 403 FreeTierError since 2026-10-14.
+const OPENCODE_UA = "opencode/latest/2.0.26/cli";
+const OPENCODE_CLIENT = "cli";
 const MAX_SESSION_LENGTH = 256;
 const MAX_TOOL_NAME_LEN = 128;
 const SESSION_HEADER = "x-opencode-session";
@@ -423,7 +424,7 @@ export class OpenCodeExecutor extends BaseExecutor {
     // always stream upstream and let the handler layer aggregate for non-stream clients.
     if (body && typeof body === "object") body.stream = true;
     if (isResponsesModel(model || body?.model) && body && typeof body === "object") {
-      // ponytail: chỉ model đã xác nhận auto-only; mở allowlist khi có bằng chứng.
+      // ponytail: only models confirmed auto-only; widen the allowlist when evidence appears.
       if ("tool_choice" in body && body.tool_choice !== "auto"
         && this.config.quirks?.forceAutoToolChoiceModels?.includes(baseModelId(model))) {
         body.tool_choice = "auto";
@@ -464,7 +465,6 @@ export class OpenCodeExecutor extends BaseExecutor {
   // URL through when one is). Fail-open: without wreq-js the request still goes
   // out on native fetch instead of erroring here.
   async execute(args) {
-    await warmOpencodeUserAgentCache();
     const credentials = this.prepareRequestCredentials(args);
     const directFetch = (url, options, proxyUrl) => opencodeTlsFetch(url, {
       method: options.method,
@@ -530,7 +530,7 @@ export class OpenCodeExecutor extends BaseExecutor {
     const headers = {
       "Content-Type": "application/json",
       "Authorization": "Bearer public",
-      "User-Agent": isOpencodeDownstream ? downstreamUa : getCachedOpencodeUserAgent(),
+      "User-Agent": isOpencodeDownstream ? downstreamUa : OPENCODE_UA,
       "x-opencode-client": lower["x-opencode-client"] || OPENCODE_CLIENT,
       "x-opencode-session": session,
       "x-opencode-session-id": session,
