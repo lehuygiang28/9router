@@ -150,9 +150,10 @@ async function importLegacyMain(adapter, data) {
 
   await importWithAssertion(adapter, "combos", data.combos || [], async (c) => {
     const weights = parseModelWeights(c.models || [], c.modelWeights);
+    if (!weights.ok) throw new Error(`combos ${c.id}: ${weights.error}`);
     await adapter.run(
       `INSERT OR REPLACE INTO combos(id, name, kind, models, modelWeights, createdAt, updatedAt) VALUES(?, ?, ?, ?, ?, ?, ?)`,
-      [c.id, c.name, c.kind || null, stringifyJson(c.models || []), weights.ok && weights.value ? stringifyJson(weights.value) : null, c.createdAt || new Date().toISOString(), c.updatedAt || new Date().toISOString()]
+      [c.id, c.name, c.kind || null, stringifyJson(c.models || []), weights.value ? stringifyJson(weights.value) : null, c.createdAt || new Date().toISOString(), c.updatedAt || new Date().toISOString()]
     );
   }, (c) => ({ id: c.id ?? null, name: c.name ?? null }));
 

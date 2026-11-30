@@ -127,10 +127,17 @@ export default function ComboDetailPage() {
     return saveCombo({ models: next });
   };
 
-  const handleShareChange = (idx, weight) => {
+  const handleShareChange = async (idx, weight) => {
+    const previous = weights;
     const next = weights.map((w, i) => (i === idx ? weight : w));
     setWeights(next);
-    saveCombo({ modelWeights: hasCustomShare(next) ? next : null });
+    try {
+      const ok = await saveCombo({ modelWeights: hasCustomShare(next) ? next : null });
+      if (!ok) setWeights((current) => (current === next ? previous : current));
+    } catch {
+      setWeights((current) => (current === next ? previous : current));
+      alert("Failed to save");
+    }
   };
 
   const handleSaveName = async () => {

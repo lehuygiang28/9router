@@ -1,5 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
-import { realignWeights } from "open-sse/services/comboWeights.js";
+import { parseModelWeights, realignWeights } from "open-sse/services/comboWeights.js";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
@@ -55,6 +55,12 @@ export async function createCombo(data) {
   return combo;
 }
 
+function rejectComboWrite(message) {
+  const error = new Error(message);
+  error.status = 400;
+  throw error;
+}
+
 export async function updateCombo(id, data) {
   const db = await getAdapter();
   let result = null;
@@ -62,15 +68,31 @@ export async function updateCombo(id, data) {
     const row = await db.get(`SELECT * FROM combos WHERE id = ?`, [id]);
     if (!row) return;
     const current = rowToCombo(row);
-    const merged = { ...current, ...data, updatedAt: new Date().toISOString() };
-    if (data.modelWeights === undefined) {
-      merged.modelWeights = data.models === undefined
-        ? current.modelWeights
-        : realignWeights(current.models, current.modelWeights, merged.models);
+    if (data.models !== undefined && !Array.isArray(data.models)) {
+      rejectComboWrite("models must be an array");
     }
+    const models = data.models === undefined ? (current.models || []) : data.models;
+    let modelWeights;
+    if (data.modelWeights !== undefined) {
+      const parsed = parseModelWeights(models, data.modelWeights);
+      if (!parsed.ok) rejectComboWrite(parsed.error);
+      modelWeights = parsed.value;
+    } else if (data.models !== undefined) {
+      modelWeights = realignWeights(current.models, current.modelWeights, models);
+    } else {
+      modelWeights = current.modelWeights;
+    }
+    if (models.length === 0) modelWeights = null;
+    const merged = {
+      ...current,
+      ...data,
+      models,
+      modelWeights,
+      updatedAt: new Date().toISOString(),
+    };
     await db.run(
       `UPDATE combos SET name = ?, kind = ?, models = ?, modelWeights = ?, updatedAt = ? WHERE id = ?`,
-      [merged.name, merged.kind, stringifyJson(merged.models || []), modelWeightsColumn(merged.modelWeights), merged.updatedAt, id]
+      [merged.name, merged.kind, stringifyJson(merged.models), modelWeightsColumn(merged.modelWeights), merged.updatedAt, id]
     );
     result = merged;
   });

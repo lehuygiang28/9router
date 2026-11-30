@@ -247,4 +247,37 @@ describe("combo share persistence", () => {
     await expect(db.importDb(bad)).rejects.toThrow(/combos/);
     expect((await db.getCombos()).length).toBe(2);
   });
+
+  it("rejects a multiplier list that does not match the models being saved", async () => {
+    const { db } = await boot();
+    const created = await db.createCombo({ name: "rr", models: [A, B], modelWeights: [2, null] });
+
+    await expect(db.updateCombo(created.id, { modelWeights: [2] })).rejects.toThrow(/2 entries/);
+    await expect(db.updateCombo(created.id, { models: null, modelWeights: [2, null] })).rejects.toThrow(/array/);
+
+    const saved = await db.getComboByName("rr");
+    expect(saved.models).toEqual([A, B]);
+    expect(saved.modelWeights).toEqual([2, null]);
+  });
+
+  it("clears multipliers when the model list is emptied", async () => {
+    const { db, adapter } = await boot();
+    const created = await db.createCombo({ name: "rr", models: [A, B], modelWeights: [2, null] });
+    await db.updateCombo(created.id, { models: [] });
+    expect((await db.getComboByName("rr")).models).toEqual([]);
+    expect((await db.getComboByName("rr")).modelWeights).toBeNull();
+    expect((await adapter.get(`SELECT modelWeights FROM combos WHERE id = ?`, [created.id])).modelWeights).toBeNull();
+  });
+
+  it("rolls back a legacy import that contains a bad multiplier", async () => {
+    fs.writeFileSync(path.join(tempDir, "db.json"), JSON.stringify({
+      combos: [
+        { id: "ok", name: "ok", models: [A, B], modelWeights: [2, null], createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z" },
+        { id: "bad", name: "bad", models: [A, B], modelWeights: [500, null], createdAt: "2026-09-01T00:00:00.000Z", updatedAt: "2026-09-01T00:00:00.000Z" },
+      ],
+    }));
+    const { db } = await boot();
+    expect(await db.getCombos()).toEqual([]);
+    expect(fs.existsSync(path.join(tempDir, "db", ".migrated-from-json"))).toBe(false);
+  });
 });
