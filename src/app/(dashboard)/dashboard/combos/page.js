@@ -713,7 +713,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
               )}
             </div>
             {hasCustomShare(combo.modelWeights) && current !== "round-robin" && (
-              <p className="mt-1 text-[10px] text-text-muted">Shares apply on Round Robin.</p>
+              <p className="mt-1 text-[10px] text-text-muted">Multipliers apply on Round Robin.</p>
             )}
             {comboCaps && (
               <div className="mt-1 flex items-center gap-2 text-[10px] text-text-muted">

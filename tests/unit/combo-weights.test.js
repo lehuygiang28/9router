@@ -6,8 +6,6 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import { getRotatedModels, handleComboChat, resetComboRotation } from "../../open-sse/services/combo.js";
 import {
-  sharePercents,
-  weightForPercent,
   parseModelWeights,
   realignWeights,
 } from "../../open-sse/services/comboWeights.js";
@@ -153,19 +151,6 @@ describe("combo round-robin shares", () => {
 });
 
 describe("combo share helpers", () => {
-  it("derives percents that sum to 100", () => {
-    expect(sharePercents([2, null, null])).toEqual([50, 25, 25]);
-    expect(sharePercents([null, null, null])).toEqual([34, 33, 33]);
-  });
-
-  it("turns a percent into a two-decimal multiplier", () => {
-    const weight = weightForPercent(30, 2);
-
-    expect(weight).toBe(0.86);
-    expect(Math.abs(sharePercents([weight, null, null])[0] - 30)).toBeLessThan(1);
-    expect(weightForPercent(50, 1)).toBeNull();
-  });
-
   it("rejects bad weights and stores 1 as no share", () => {
     const models = [A, B];
 

@@ -19,26 +19,6 @@ export function hasCustomShare(modelWeights) {
   return Array.isArray(modelWeights) && modelWeights.some((w) => normalizeWeight(w) !== null);
 }
 
-export function sharePercents(modelWeights) {
-  const weights = effectiveWeights(Array.isArray(modelWeights) ? modelWeights.length : 0, modelWeights);
-  if (weights.length === 0) return [];
-  const total = weights.reduce((sum, w) => sum + w, 0);
-  const exact = weights.map((w) => (w / total) * 100);
-  const percents = exact.map(Math.floor);
-  const remaining = 100 - percents.reduce((sum, p) => sum + p, 0);
-  const byRemainder = exact
-    .map((p, i) => ({ i, rest: p - Math.floor(p) }))
-    .sort((a, b) => b.rest - a.rest || a.i - b.i);
-  for (let k = 0; k < remaining; k++) percents[byRemainder[k].i] += 1;
-  return percents;
-}
-
-export function weightForPercent(percent, otherEffectiveSum) {
-  if (!(percent >= 1 && percent <= 99) || !(otherEffectiveSum > 0)) return null;
-  const raw = (percent / (100 - percent)) * otherEffectiveSum;
-  return normalizeWeight(Math.min(MAX_WEIGHT, Math.max(MIN_WEIGHT, round2(raw))));
-}
-
 export function parseModelWeights(models, input) {
   if (input === undefined) return { ok: true, value: undefined };
   if (input === null) return { ok: true, value: null };
