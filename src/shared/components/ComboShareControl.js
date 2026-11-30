@@ -133,7 +133,7 @@ function SharePanel({ weights, index, onChange, onClose }) {
       {error && <p className="text-[11px] text-red-500">{error}</p>}
       {!error && hint && <p className="text-[11px] text-text-muted">{hint}</p>}
       <p className="text-[10px] text-text-muted">
-        A model with no share counts as ×1. Round robin uses the ratio. Fallback still tries the list from the top.
+        A model with no share counts as ×1. Round robin uses the ratio. Fallback still tries the list from the top. If this model cannot read the request, a model that can is tried first.
       </p>
       <div>
         <button

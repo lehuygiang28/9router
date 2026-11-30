@@ -105,6 +105,51 @@ describe("combo round-robin shares", () => {
 
     expect(tried).toEqual([A, A, B, A]);
   });
+
+  it("keeps the weighted model first when it can read the request", async () => {
+    const noVision = "opencode-go/deepseek-v4-pro";
+    const vision = "opencode-go/mimo-v2.5";
+    const tried = [];
+    const ok = () => new Response("ok", { status: 200, headers: { "Content-Type": "text/plain" } });
+    const log = { info() {}, warn() {} };
+
+    await handleComboChat({
+      body: { messages: [{ role: "user", content: "hi" }] },
+      models: [noVision, vision],
+      handleSingleModel: async (_b, m) => { tried.push(m); return ok(); },
+      log,
+      comboName: "text-share",
+      comboStrategy: "round-robin",
+      modelWeights: [5, null],
+    });
+
+    expect(tried).toEqual([noVision]);
+  });
+
+  it("tries a model that can see an image before a heavier model that cannot", async () => {
+    const noVision = "opencode-go/deepseek-v4-pro";
+    const vision = "opencode-go/mimo-v2.5";
+    const tried = [];
+    const ok = () => new Response("ok", { status: 200, headers: { "Content-Type": "text/plain" } });
+    const log = { info() {}, warn() {} };
+
+    await handleComboChat({
+      body: {
+        messages: [{
+          role: "user",
+          content: [{ type: "image_url", image_url: { url: "data:image/png;base64,aa" } }],
+        }],
+      },
+      models: [noVision, vision],
+      handleSingleModel: async (_b, m) => { tried.push(m); return ok(); },
+      log,
+      comboName: "vision-share",
+      comboStrategy: "round-robin",
+      modelWeights: [5, null],
+    });
+
+    expect(tried).toEqual([vision]);
+  });
 });
 
 describe("combo share helpers", () => {
