@@ -1,4 +1,8 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 import { getRotatedModels, handleComboChat, resetComboRotation } from "../../open-sse/services/combo.js";
 import {
@@ -134,5 +138,83 @@ describe("combo share helpers", () => {
     expect(realignWeights([A, B, C], [null, 2, null], [B, C, A])).toEqual([2, null, null]);
     expect(realignWeights([A, B, C], [null, 2, null], [A, C])).toBeNull();
     expect(realignWeights([A, B, C], [3, 2, null], [A, C])).toEqual([3, null]);
+  });
+});
+
+describe("combo share persistence", () => {
+  let tempDir;
+  const originalDataDir = process.env.DATA_DIR;
+
+  async function boot() {
+    delete global._dbAdapter;
+    vi.resetModules();
+    const db = await import("@/lib/db/index.js");
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    return { db, adapter: await getAdapter() };
+  }
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-combo-weights-"));
+    process.env.DATA_DIR = tempDir;
+  });
+
+  afterEach(() => {
+    try { global._dbAdapter?.instance?.close?.(); } catch {}
+    delete global._dbAdapter;
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+    if (originalDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = originalDataDir;
+  });
+
+  it("adds the column to an existing combos table and reads old rows as no share", async () => {
+    fs.mkdirSync(path.join(tempDir, "db"), { recursive: true });
+    const raw = new DatabaseSync(path.join(tempDir, "db", "data.sqlite"));
+    raw.exec(`CREATE TABLE _meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
+    raw.exec(`INSERT INTO _meta(key, value) VALUES ('schemaVersion', '1'), ('backupSchemaVersion', '2')`);
+    raw.exec(`CREATE TABLE combos (id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, kind TEXT, models TEXT NOT NULL, createdAt TEXT NOT NULL, updatedAt TEXT NOT NULL)`);
+    raw.prepare(`INSERT INTO combos(id, name, kind, models, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run("c1", "old", null, JSON.stringify([A, B]), "2026-09-01T00:00:00.000Z", "2026-09-01T00:00:00.000Z");
+    raw.close();
+
+    const { db, adapter } = await boot();
+
+    expect((await adapter.all(`PRAGMA table_info(combos)`)).map((c) => c.name)).toContain("modelWeights");
+    expect(await db.getComboByName("old")).toMatchObject({ models: [A, B], modelWeights: null });
+  });
+
+  it("keeps shares when only models are saved, and stores no share as SQL NULL", async () => {
+    const { db, adapter } = await boot();
+    const created = await db.createCombo({ name: "rr", models: [A, B, C], modelWeights: [null, 2, null] });
+    expect((await db.getComboByName("rr")).modelWeights).toEqual([null, 2, null]);
+
+    await db.updateCombo(created.id, { models: [C, B] });
+    expect((await db.getComboByName("rr")).modelWeights).toEqual([null, 2]);
+
+    await db.updateCombo(created.id, { name: "rr2" });
+    expect((await db.getComboByName("rr2")).modelWeights).toEqual([null, 2]);
+
+    await db.updateCombo(created.id, { models: [C] });
+    expect((await db.getComboByName("rr2")).modelWeights).toBeNull();
+    expect((await adapter.get(`SELECT modelWeights FROM combos WHERE id = ?`, [created.id])).modelWeights).toBeNull();
+  });
+
+  it("round-trips shares through export and import and refuses bad shares", async () => {
+    const { db } = await boot();
+    await db.createCombo({ name: "rr", models: [A, B], modelWeights: [3, null] });
+    await db.createCombo({ name: "plain", models: [A, B] });
+    const dump = await db.exportDb();
+    expect(dump.combos.find((c) => c.name === "rr").modelWeights).toEqual([3, null]);
+
+    await db.importDb(dump);
+    expect((await db.getComboByName("rr")).modelWeights).toEqual([3, null]);
+    expect((await db.getComboByName("plain")).modelWeights).toBeNull();
+
+    const older = { ...dump, combos: dump.combos.map(({ modelWeights, ...rest }) => rest) };
+    await db.importDb(older);
+    expect((await db.getComboByName("rr")).modelWeights).toBeNull();
+
+    const bad = { ...dump, combos: [{ ...dump.combos[0], modelWeights: [500, null] }] };
+    await expect(db.importDb(bad)).rejects.toThrow(/combos/);
+    expect((await db.getCombos()).length).toBe(2);
   });
 });
