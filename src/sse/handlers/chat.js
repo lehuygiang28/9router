@@ -9,7 +9,7 @@ import {
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
 import { getSettings } from "@/lib/localDb";
-import { getModelInfo, getComboModels, getComboModelWeights } from "../services/model.js";
+import { getModelInfo, getComboRoute } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
 import { getTransform as getPxpipeTransform } from "@/lib/pxpipe/loader.js";
@@ -107,7 +107,8 @@ export async function handleChat(request, clientRawRequest = null) {
   const requiredCapabilities = detectRequiredCapabilities(body);
 
   // Check if model is a combo (has multiple models with fallback)
-  const comboModels = await getComboModels(modelStr);
+  const comboRoute = await getComboRoute(modelStr);
+  const comboModels = comboRoute?.models;
   if (comboModels) {
     // Check for combo-specific strategy first, fallback to global
     const comboStrategies = settings.comboStrategies || {};
@@ -150,7 +151,7 @@ export async function handleChat(request, clientRawRequest = null) {
       comboName: modelStr,
       comboStrategy,
       comboStickyLimit,
-      modelWeights: await getComboModelWeights(modelStr),
+      modelWeights: comboRoute.modelWeights,
       weightedMembers: comboModels,
       sessionId,
       smartPolicy: comboCfg.smartPolicy || "smart",
@@ -197,7 +198,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
   // If provider is null, this might be a combo name - check and handle
   if (!modelInfo.provider) {
-    const comboModels = await getComboModels(modelStr);
+    const comboRoute = await getComboRoute(modelStr);
+    const comboModels = comboRoute?.models;
     if (comboModels) {
       const chatSettings = await getSettings();
       // Check for combo-specific strategy first, fallback to global
@@ -247,7 +249,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         comboName: modelStr,
         comboStrategy,
         comboStickyLimit,
-        modelWeights: await getComboModelWeights(modelStr),
+        modelWeights: comboRoute.modelWeights,
         weightedMembers: comboModels,
         sessionId: nestedSessionId,
         smartPolicy: comboCfg.smartPolicy || "smart",

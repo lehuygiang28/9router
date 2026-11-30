@@ -82,25 +82,19 @@ export async function getModelInfo(modelStr) {
  * Check if model is a combo and get models list
  * @returns {Promise<string[]|null>} Array of models or null if not a combo
  */
-export async function getComboModels(modelStr) {
-  // Only check if it's not in provider/model format
+export async function getComboRoute(modelStr) {
   if (modelStr.includes("/")) return null;
-
   const combo = await getComboByName(modelStr);
-  if (combo && combo.models && combo.models.length > 0) {
-    return combo.models;
-  }
-  return null;
+  if (!combo?.models?.length) return null;
+  return {
+    models: combo.models,
+    modelWeights: combo.modelWeights || null,
+  };
 }
 
-/**
- * Get a combo's round-robin shares
- * @returns {Promise<(number|null)[]|null>} Shares aligned with the combo models, or null
- */
-export async function getComboModelWeights(modelStr) {
-  if (modelStr.includes("/")) return null;
-  const combo = await getComboByName(modelStr);
-  return combo?.modelWeights || null;
+export async function getComboModels(modelStr) {
+  const route = await getComboRoute(modelStr);
+  return route?.models ?? null;
 }
 
 // A bare `claude-*` id infers provider "anthropic" (API key). When no anthropic

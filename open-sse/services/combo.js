@@ -111,11 +111,7 @@ export function reorderByCapabilities(models, required) {
  */
 const comboRotationState = new Map();
 
-/**
- * Smooth weighted round-robin cursor per combo
- * @type {Map<string, { signature: string, current: number[], pick: number|null, useCount: number }>}
- */
-const comboWeightedRotation = new Map();
+const smoothWeightedRoundRobin = new Map();
 
 // Trailing run of items after the last assistant/model turn = the current user
 // turn. It may span several messages (e.g. text + image split across blocks),
@@ -227,7 +223,7 @@ function rotateModelsFromIndex(models, currentIndex) {
   return rotatedModels;
 }
 
-function stepWeightedCursor(current, scaled, total) {
+function stepSmoothWeightedRoundRobin(current, scaled, total) {
   let best = 0;
   for (let i = 0; i < scaled.length; i++) {
     current[i] += scaled[i];
@@ -241,14 +237,13 @@ function rotateWeighted(models, members, weights, rotationKey, stickyLimit) {
   const scaled = weights.map((w) => Math.round(w * 100));
   const total = scaled.reduce((sum, w) => sum + w, 0);
   const signature = scaled.join(",");
-  let state = comboWeightedRotation.get(rotationKey);
+  let state = smoothWeightedRoundRobin.get(rotationKey);
   if (!state || state.signature !== signature) {
     state = { signature, current: scaled.map(() => 0), pick: null, useCount: 0 };
-    comboWeightedRotation.set(rotationKey, state);
+    smoothWeightedRoundRobin.set(rotationKey, state);
   }
 
-  // Same meaning as the index rotation: one pick serves stickyLimit calls, then the cursor steps.
-  if (state.pick === null) state.pick = stepWeightedCursor(state.current, scaled, total);
+  if (state.pick === null) state.pick = stepSmoothWeightedRoundRobin(state.current, scaled, total);
   const pick = state.pick;
   state.useCount += 1;
   if (state.useCount >= stickyLimit) {
@@ -257,8 +252,8 @@ function rotateWeighted(models, members, weights, rotationKey, stickyLimit) {
   }
 
   const ordered = [members[pick], ...members.filter((_, i) => i !== pick)];
-  // Capacity-adapter models are not combo members: keep them out of the lottery, after the members.
-  return [...ordered, ...models.filter((m) => !members.includes(m))];
+  const adapterModels = models.filter((m) => !members.includes(m));
+  return [...ordered, ...adapterModels];
 }
 
 /**
@@ -315,11 +310,11 @@ export function getRotatedModels(models, comboName, strategy, stickyLimit = 1, m
 export function resetComboRotation(comboName) {
   if (comboName) {
     comboRotationState.delete(comboName);
-    comboWeightedRotation.delete(comboName);
+    smoothWeightedRoundRobin.delete(comboName);
     clearStickyComboSession(comboName);
   } else {
     comboRotationState.clear();
-    comboWeightedRotation.clear();
+    smoothWeightedRoundRobin.clear();
     clearStickyComboSession();
   }
 }
