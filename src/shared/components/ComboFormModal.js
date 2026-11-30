@@ -5,11 +5,13 @@ import Modal from "./Modal";
 import Input from "./Input";
 import Button from "./Button";
 import ModelSelectModal from "./ModelSelectModal";
+import ComboShareControl from "./ComboShareControl";
+import { hasCustomShare, normalizeWeight } from "open-sse/services/comboWeights.js";
 
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
 
 // Inline editable model item
-function ModelItem({ index, model, isFirst, isLast, onEdit, onMoveUp, onMoveDown, onRemove }) {
+function ModelItem({ index, model, isFirst, isLast, share, onEdit, onMoveUp, onMoveDown, onRemove }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(model);
   const commit = () => {
@@ -23,7 +25,7 @@ function ModelItem({ index, model, isFirst, isLast, onEdit, onMoveUp, onMoveDown
     if (e.key === "Escape") { setDraft(model); setEditing(false); }
   };
   return (
-    <div className="group flex min-w-0 items-center gap-1.5 rounded-md bg-black/[0.02] px-2 py-1 transition-colors hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04]">
+    <div className="group flex min-w-0 flex-wrap items-center gap-1.5 rounded-md bg-black/[0.02] px-2 py-1 transition-colors hover:bg-black/[0.04] dark:bg-white/[0.02] dark:hover:bg-white/[0.04]">
       <span className="text-[10px] font-medium text-text-muted w-3 text-center shrink-0">{index + 1}</span>
       {editing ? (
         <input autoFocus value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit} onKeyDown={handleKeyDown}
@@ -32,6 +34,7 @@ function ModelItem({ index, model, isFirst, isLast, onEdit, onMoveUp, onMoveDown
         <div className="min-w-0 flex-1 cursor-text truncate rounded px-1.5 py-0.5 font-mono text-xs text-text-main hover:bg-black/5 dark:hover:bg-white/5"
           onClick={() => setEditing(true)} title="Click to edit">{model}</div>
       )}
+      {share}
       <div className="flex shrink-0 items-center gap-0.5">
         <button onClick={onMoveUp} disabled={isFirst}
           className={`p-0.5 rounded ${isFirst ? "text-text-muted/20 cursor-not-allowed" : "text-text-muted hover:text-primary hover:bg-black/5 dark:hover:bg-white/5"}`} title="Move up">
@@ -56,11 +59,20 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
     ? (forcePrefix && combo.name.startsWith(forcePrefix) ? combo.name.slice(forcePrefix.length) : combo.name)
     : "";
   const [name, setName] = useState(initialName);
-  const [models, setModels] = useState(combo?.models || []);
+  const [rows, setRows] = useState(() => (combo?.models || []).map((model, i) => ({ model, weight: normalizeWeight(combo?.modelWeights?.[i]) })));
+  const [shareIndex, setShareIndex] = useState(null);
   const [showModelSelect, setShowModelSelect] = useState(false);
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState("");
   const [modelAliases, setModelAliases] = useState({});
+  const models = rows.map((r) => r.model);
+  const weights = rows.map((r) => r.weight);
+
+  const updateRows = (update) => {
+    setRows(update);
+    setShareIndex(null);
+  };
+  const setRowAt = (index, patch) => setRows(rows.map((r, i) => (i === index ? { ...r, ...patch } : r)));
 
   useEffect(() => {
     if (!isOpen) return;
@@ -84,25 +96,25 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
   };
 
   const handleAddModel = (model) => {
-    if (!models.includes(model.value)) setModels([...models, model.value]);
+    if (!models.includes(model.value)) updateRows([...rows, { model: model.value, weight: null }]);
   };
   const handleDeselectModel = (model) => {
-    setModels(models.filter((m) => m !== model.value));
+    updateRows(rows.filter((r) => r.model !== model.value));
   };
-  const handleRemoveModel = (i) => setModels(models.filter((_, idx) => idx !== i));
+  const handleRemoveModel = (i) => updateRows(rows.filter((_, idx) => idx !== i));
   const handleMoveUp = (i) => {
     if (i === 0) return;
-    const a = [...models]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; setModels(a);
+    const a = [...rows]; [a[i - 1], a[i]] = [a[i], a[i - 1]]; updateRows(a);
   };
   const handleMoveDown = (i) => {
-    if (i === models.length - 1) return;
-    const a = [...models]; [a[i], a[i + 1]] = [a[i + 1], a[i]]; setModels(a);
+    if (i === rows.length - 1) return;
+    const a = [...rows]; [a[i], a[i + 1]] = [a[i + 1], a[i]]; updateRows(a);
   };
 
   const handleSave = async () => {
     if (!validateName(name)) return;
     setSaving(true);
-    await onSave({ name: forcePrefix + name.trim(), models });
+    await onSave({ name: forcePrefix + name.trim(), models, modelWeights: hasCustomShare(weights) ? weights : null });
     setSaving(false);
   };
 
@@ -143,7 +155,13 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
                 {models.map((model, index) => (
                   <ModelItem key={index} index={index} model={model}
                     isFirst={index === 0} isLast={index === models.length - 1}
-                    onEdit={(v) => { const a = [...models]; a[index] = v; setModels(a); }}
+                    share={
+                      <ComboShareControl weights={weights} index={index}
+                        open={shareIndex === index}
+                        onToggle={() => setShareIndex(shareIndex === index ? null : index)}
+                        onChange={(weight) => setRowAt(index, { weight })} />
+                    }
+                    onEdit={(v) => setRowAt(index, { model: v })}
                     onMoveUp={() => handleMoveUp(index)}
                     onMoveDown={() => handleMoveDown(index)}
                     onRemove={() => handleRemoveModel(index)} />
@@ -171,11 +189,14 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
           onSelect={handleAddModel} onDeselect={handleDeselectModel}
           onSelectBatch={(items) => {
             const vals = items.map((m) => m?.value || m?.name || m).filter(Boolean);
-            setModels((prev) => [...new Set([...prev, ...vals])]);
+            updateRows((prev) => [
+              ...prev,
+              ...[...new Set(vals)].filter((v) => !prev.some((r) => r.model === v)).map((model) => ({ model, weight: null })),
+            ]);
           }}
           onDeselectBatch={(items) => {
             const vals = new Set(items.map((m) => m?.value || m?.name || m).filter(Boolean));
-            setModels((prev) => prev.filter((m) => !vals.has(m)));
+            updateRows((prev) => prev.filter((r) => !vals.has(r.model)));
           }}
           activeProviders={activeProviders} modelAliases={modelAliases}
           title="Add Model to Combo" kindFilter={kindFilter}

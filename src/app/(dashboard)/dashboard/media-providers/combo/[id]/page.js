@@ -1,11 +1,12 @@
 "use client";
 
 import { useParams, notFound, useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { Card, Button, Input, Toggle, ModelSelectModal } from "@/shared/components";
+import { Card, Button, Input, Toggle, ModelSelectModal, ComboShareControl } from "@/shared/components";
 import ProviderIcon from "@/shared/components/ProviderIcon";
 import { AI_PROVIDERS, MEDIA_PROVIDER_KINDS } from "@/shared/constants/providers";
+import { hasCustomShare, normalizeWeight, realignWeights } from "open-sse/services/comboWeights.js";
 
 // Parse "providerId/model" or just "providerId" → { providerId, model }
 function parseModelEntry(entry) {
@@ -52,6 +53,9 @@ export default function ComboDetailPage() {
   const [name, setName] = useState("");
   const [nameError, setNameError] = useState("");
   const [providers, setProviders] = useState([]);
+  const [weights, setWeights] = useState([]);
+  const [shareIndex, setShareIndex] = useState(null);
+  const saveChain = useRef(Promise.resolve());
   const [roundRobin, setRoundRobin] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
   const [logs, setLogs] = useState([]);
@@ -83,6 +87,7 @@ export default function ComboDetailPage() {
       setCombo(c);
       setName(c.name);
       setProviders(c.models || []);
+      setWeights((c.models || []).map((_, i) => normalizeWeight(c.modelWeights?.[i])));
       const s = settingsRes.ok ? await settingsRes.json() : {};
       setRoundRobin(s.comboStrategies?.[c.name]?.fallbackStrategy === "round-robin");
       const allLogs = logsRes.ok ? await logsRes.json() : [];
@@ -101,14 +106,31 @@ export default function ComboDetailPage() {
     return true;
   };
 
-  const saveCombo = async (patch) => {
-    const res = await fetch(`/api/combos/${id}`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
+  const saveCombo = (patch) => {
+    const run = saveChain.current.then(async () => {
+      const res = await fetch(`/api/combos/${id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) { const err = await res.json(); alert(err.error || "Failed to save"); return false; }
+      return true;
     });
-    if (!res.ok) { const err = await res.json(); alert(err.error || "Failed to save"); return false; }
-    return true;
+    saveChain.current = run.catch(() => {});
+    return run;
+  };
+
+  const setProviderList = (next) => {
+    setWeights(realignWeights(providers, weights, next) || next.map(() => null));
+    setProviders(next);
+    setShareIndex(null);
+    return saveCombo({ models: next });
+  };
+
+  const handleShareChange = (idx, weight) => {
+    const next = weights.map((w, i) => (i === idx ? weight : w));
+    setWeights(next);
+    saveCombo({ modelWeights: hasCustomShare(next) ? next : null });
   };
 
   const handleSaveName = async () => {
@@ -121,23 +143,17 @@ export default function ComboDetailPage() {
   const handleAddModel = async (model) => {
     const value = model?.value || model;
     if (!value || providers.includes(value)) return;
-    const next = [...providers, value];
-    setProviders(next);
-    await saveCombo({ models: next });
+    await setProviderList([...providers, value]);
   };
 
   const handleDeselectModel = async (model) => {
     const value = model?.value || model;
     if (!value || !providers.includes(value)) return;
-    const next = providers.filter((p) => p !== value);
-    setProviders(next);
-    await saveCombo({ models: next });
+    await setProviderList(providers.filter((p) => p !== value));
   };
 
   const handleRemoveProvider = async (idx) => {
-    const next = providers.filter((_, i) => i !== idx);
-    setProviders(next);
-    await saveCombo({ models: next });
+    await setProviderList(providers.filter((_, i) => i !== idx));
   };
 
   const handleMove = async (idx, dir) => {
@@ -145,8 +161,7 @@ export default function ComboDetailPage() {
     const swap = idx + dir;
     if (swap < 0 || swap >= next.length) return;
     [next[idx], next[swap]] = [next[swap], next[idx]];
-    setProviders(next);
-    await saveCombo({ models: next });
+    await setProviderList(next);
   };
 
   const handleToggleRoundRobin = async (enabled) => {
@@ -297,7 +312,7 @@ export default function ComboDetailPage() {
               const { providerId, model } = parseModelEntry(entry);
               const p = AI_PROVIDERS[providerId];
               return (
-                <div key={`${entry}-${idx}`} className="flex items-center gap-3 p-2 rounded-lg bg-black/[0.02] dark:bg-white/[0.02]">
+                <div key={`${entry}-${idx}`} className="flex flex-wrap items-center gap-3 p-2 rounded-lg bg-black/[0.02] dark:bg-white/[0.02]">
                   <span className="text-xs text-text-muted w-5 text-center">{idx + 1}</span>
                   <ProviderIcon
                     src={`/providers/${providerId}.png`}
@@ -311,6 +326,13 @@ export default function ComboDetailPage() {
                     <div className="text-sm font-medium truncate">{p?.name || providerId}</div>
                     {model && <code className="text-[10px] text-text-muted font-mono truncate block">{model}</code>}
                   </div>
+                  <ComboShareControl
+                    weights={weights}
+                    index={idx}
+                    open={shareIndex === idx}
+                    onToggle={() => setShareIndex(shareIndex === idx ? null : idx)}
+                    onChange={(weight) => handleShareChange(idx, weight)}
+                  />
                   <div className="flex items-center gap-0.5">
                     <button onClick={() => handleMove(idx, -1)} disabled={idx === 0} className={`p-1 rounded ${idx === 0 ? "text-text-muted/20" : "text-text-muted hover:text-primary hover:bg-black/5"}`} title="Move up">
                       <span className="material-symbols-outlined text-[16px]">arrow_upward</span>
