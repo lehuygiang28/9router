@@ -1,9 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { MIN_WEIGHT, MAX_WEIGHT, normalizeWeight } from "open-sse/services/comboWeights.js";
+import { MIN_WEIGHT, MAX_WEIGHT, isValidWeight, normalizeWeight } from "open-sse/services/comboWeights.js";
 
-const PRESETS = [2, 3, 5];
+const PRESETS = [2, 3, 5, -2, -3, -5];
+const PARTIAL_NUMBER = /^-?$|^-?\d*\.$/;
 
 const inputClass = "w-full min-w-0 rounded border border-black/10 bg-white px-1.5 py-0.5 font-mono text-xs text-text-main outline-none focus:border-primary dark:border-white/10 dark:bg-black/20";
 
@@ -20,13 +21,17 @@ function SharePanel({ weights, index, onChange, onClose }) {
 
   const handleMultiplier = (raw) => {
     setMultiplier(raw);
-    const value = Number(raw);
-    if (raw.trim() !== "" && (!Number.isFinite(value) || value < MIN_WEIGHT || value > MAX_WEIGHT)) {
-      setError(`Use a multiplier from ${MIN_WEIGHT} to ${MAX_WEIGHT}`);
+    const text = raw.trim();
+    if (PARTIAL_NUMBER.test(text)) {
+      setError("");
+      return;
+    }
+    const value = Number(text);
+    if (!isValidWeight(value)) {
+      setError(`Use a multiplier from ${MIN_WEIGHT} to ${MAX_WEIGHT}, or from -${MAX_WEIGHT} to -1`);
       return;
     }
     setError("");
-    if (raw.trim() === "") return;
     onChange(normalizeWeight(value));
   };
 
@@ -64,7 +69,7 @@ function SharePanel({ weights, index, onChange, onClose }) {
         <input
           type="number"
           inputMode="decimal"
-          min={MIN_WEIGHT}
+          min={-MAX_WEIGHT}
           max={MAX_WEIGHT}
           step="any"
           placeholder="1"
@@ -75,7 +80,7 @@ function SharePanel({ weights, index, onChange, onClose }) {
       </label>
       {error && <p className="text-[11px] text-red-500">{error}</p>}
       <p className="text-[10px] text-text-muted">
-        A model with no multiplier counts as ×1. Round robin picks this model that many times as often. Fallback still tries the list from the top. If this model cannot read the request, a model that can is tried first.
+        No multiplier counts as ×1. ×2 is picked twice as often. ×-2 is picked half as often. Fallback still tries the list from the top. If this model cannot read the request, a model that can is tried first.
       </p>
       <div>
         <button

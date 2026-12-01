@@ -8,7 +8,7 @@
 - **ClinePass**: add a quota tracker mapping the five-hour/weekly/monthly plan windows into the usage-limits dashboard
 - **Proxy Pools**: All/Enabled/Disabled status filter and Shift+click range selection; bulk actions and Select All now target only visible rows
 - **Models**: `/v1/models` publishes `thinking_levels`, and opencode settings derive the effort variants from the same source
-- **Combos**: optional per-model round-robin multiplier. A model with no number stays ×1. ×2 or ×3 changes how often round robin picks it. Fallback order is unchanged.
+- **Combos**: optional per-model round-robin multiplier. ×2 is picked twice as often and ×-2 is picked half as often. A model with no number stays ×1. Fallback order is unchanged.
 
 ## Fixes
 - **Combos**: reject a multiplier list that does not match the models being saved, including a legacy import and a `models: null` update, and put the media combo editor back when that save fails

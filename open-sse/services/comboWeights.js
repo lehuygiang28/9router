@@ -3,16 +3,30 @@ export const MAX_WEIGHT = 100;
 
 const round2 = (n) => Math.round(n * 100) / 100;
 
-export function normalizeWeight(value) {
-  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+function readWeight(value) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
   const weight = round2(value);
-  if (weight < MIN_WEIGHT || weight > MAX_WEIGHT || weight === 1) return null;
-  return weight;
+  if (weight === 1 || weight === -1) return null;
+  if (weight >= MIN_WEIGHT && weight <= MAX_WEIGHT) return weight;
+  if (weight >= -MAX_WEIGHT && weight < -1) return weight;
+  return undefined;
+}
+
+export function isValidWeight(value) {
+  return readWeight(value) !== undefined;
+}
+
+export function normalizeWeight(value) {
+  return readWeight(value) ?? null;
 }
 
 export function effectiveWeights(length, modelWeights) {
   const source = Array.isArray(modelWeights) ? modelWeights : [];
-  return Array.from({ length }, (_, i) => normalizeWeight(source[i]) ?? 1);
+  return Array.from({ length }, (_, i) => {
+    const weight = normalizeWeight(source[i]);
+    if (weight === null) return 1;
+    return weight < 0 ? 1 / Math.abs(weight) : weight;
+  });
 }
 
 export function hasCustomShare(modelWeights) {
@@ -27,14 +41,14 @@ export function parseModelWeights(models, input) {
   if (input.length !== count) return { ok: false, error: `modelWeights must have ${count} entries, one per model` };
   const value = [];
   for (const entry of input) {
-    if (entry === null) {
-      value.push(null);
-      continue;
+    const weight = entry === null ? null : readWeight(entry);
+    if (weight === undefined) {
+      return {
+        ok: false,
+        error: `Each model weight must be null, a number from ${MIN_WEIGHT} to ${MAX_WEIGHT}, or a negative number from -${MAX_WEIGHT} to -1. ×-2 means half as often.`,
+      };
     }
-    if (typeof entry !== "number" || !Number.isFinite(entry) || entry < MIN_WEIGHT || entry > MAX_WEIGHT) {
-      return { ok: false, error: `Each model weight must be null or a number from ${MIN_WEIGHT} to ${MAX_WEIGHT}` };
-    }
-    value.push(normalizeWeight(entry));
+    value.push(weight);
   }
   return { ok: true, value: value.some((w) => w !== null) ? value : null };
 }

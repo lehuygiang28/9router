@@ -75,6 +75,27 @@ describe("combo round-robin shares", () => {
     for (const list of lists) expect(list[list.length - 1]).toBe(adapter);
   });
 
+  it("picks a ×-2 model half as often as a model with no number", () => {
+    const halfOrder = [B, A, B, B, A, B, B, A, B, B, A, B];
+
+    expect(firstChoices(12, [A, B], "neg", "round-robin", 1, [-2, null])).toEqual(halfOrder);
+    resetComboRotation();
+    expect(firstChoices(12, [A, B], "half", "round-robin", 1, [0.5, null])).toEqual(halfOrder);
+  });
+
+  it("picks a ×-2 model 100 times in 300 round-robin turns", () => {
+    const picks = firstChoices(300, [A, B], "neg300", "round-robin", 1, [-2, null]);
+
+    expect(picks.filter((m) => m === A)).toHaveLength(100);
+    expect(picks.filter((m) => m === B)).toHaveLength(200);
+  });
+
+  it("keeps the original order on fallback with a ×-2 model", () => {
+    for (let i = 0; i < 3; i++) {
+      expect(getRotatedModels([A, B], "fb-neg", "fallback", 1, [-2, null])).toEqual([A, B]);
+    }
+  });
+
   it("restarts the cursor when the shares change", () => {
     firstChoices(1, [A, B, C], "change", "round-robin", 1, [5, null, null]);
     const afterChange = firstChoices(3, [A, B, C], "change", "round-robin", 1, [null, null, 3]);
@@ -164,10 +185,20 @@ describe("combo share helpers", () => {
     expect(parseModelWeights(models, undefined)).toEqual({ ok: true, value: undefined });
   });
 
+  it("stores a negative multiplier and rejects one that would mean more often", () => {
+    const models = [A, B];
+
+    expect(parseModelWeights(models, [-0.5, null]).ok).toBe(false);
+    expect(parseModelWeights(models, [-101, null]).ok).toBe(false);
+    expect(parseModelWeights(models, [-1, 2])).toEqual({ ok: true, value: [null, 2] });
+    expect(parseModelWeights(models, [-2, null])).toEqual({ ok: true, value: [-2, null] });
+  });
+
   it("keeps a share through reorder and drops it with the model", () => {
     expect(realignWeights([A, B, C], [null, 2, null], [B, C, A])).toEqual([2, null, null]);
     expect(realignWeights([A, B, C], [null, 2, null], [A, C])).toBeNull();
     expect(realignWeights([A, B, C], [3, 2, null], [A, C])).toEqual([3, null]);
+    expect(realignWeights([A, B, C], [null, -2, null], [B, C, A])).toEqual([-2, null, null]);
   });
 });
 
