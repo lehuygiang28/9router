@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getComboById, updateCombo, deleteCombo, getComboByName } from "@/lib/localDb";
 import { resetComboRotation } from "open-sse/services/combo.js";
+import { parseModelWeights } from "open-sse/services/comboWeights.js";
 
 // Validate combo name: only a-z, A-Z, 0-9, -, _
 const VALID_NAME_REGEX = /^[a-zA-Z0-9_.\-]+$/;
@@ -41,9 +42,20 @@ export async function PUT(request, { params }) {
       }
     }
     
-    // Capture previous name to invalidate rotation state on rename
     const prev = await getComboById(id);
-    const combo = await updateCombo(id, body);
+    if (!prev) {
+      return NextResponse.json({ error: "Combo not found" }, { status: 404 });
+    }
+    if (body.models !== undefined && !Array.isArray(body.models)) {
+      return NextResponse.json({ error: "models must be an array" }, { status: 400 });
+    }
+    const modelsForWeights = Array.isArray(body.models) ? body.models : (prev.models || []);
+    const weights = parseModelWeights(modelsForWeights, body.modelWeights);
+    if (!weights.ok) {
+      return NextResponse.json({ error: weights.error }, { status: 400 });
+    }
+    const patch = body.modelWeights === undefined ? body : { ...body, modelWeights: weights.value };
+    const combo = await updateCombo(id, patch);
     
     if (!combo) {
       return NextResponse.json({ error: "Combo not found" }, { status: 404 });
@@ -55,6 +67,9 @@ export async function PUT(request, { params }) {
 
     return NextResponse.json(combo);
   } catch (error) {
+    if (error?.status === 400) {
+      return NextResponse.json({ error: error.message }, { status: 400 });
+    }
     console.log("Error updating combo:", error);
     return NextResponse.json({ error: "Failed to update combo" }, { status: 500 });
   }

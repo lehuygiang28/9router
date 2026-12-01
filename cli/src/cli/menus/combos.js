@@ -17,15 +17,22 @@ function formatModel(model) {
   return String(model);
 }
 
+function formatModelAt(combo, index) {
+  const weight = Array.isArray(combo.modelWeights) ? combo.modelWeights[index] : null;
+  return formatModel(combo.models[index]) + (typeof weight === "number" ? ` ×${weight}` : "");
+}
+
+function formatChain(combo) {
+  return Array.isArray(combo.models) ? combo.models.map((_, i) => formatModelAt(combo, i)).join(" → ") : "";
+}
+
 /**
  * Show actions for a specific combo
  * @param {Object} combo - Combo object
  * @param {Array<string>} breadcrumb - Breadcrumb path
  */
 async function showComboActions(combo, breadcrumb = []) {
-  const modelsChain = Array.isArray(combo.models) 
-    ? combo.models.map(formatModel).join(" → ") 
-    : "";
+  const modelsChain = formatChain(combo);
   
   await showMenuWithBack({
     title: `🔀 ${combo.name}`,
@@ -61,7 +68,7 @@ async function handleEditSingleCombo(combo) {
   const newName = await prompt(`New name (Enter to keep "${combo.name}"): `);
   const name = newName || combo.name;
   
-  console.log("\nCurrent models: " + (Array.isArray(combo.models) ? combo.models.map(formatModel).join(" → ") : ""));
+  console.log("\nCurrent models: " + formatChain(combo));
   console.log("\nSelect models for this combo (add one by one):");
   
   const models = [];
@@ -134,7 +141,7 @@ async function showCombosMenu(breadcrumb = []) {
       return { items: result.data.combos || [] };
     },
     formatItem: (combo) => {
-      const modelsChain = Array.isArray(combo.models) ? combo.models.map(formatModel).join(" → ") : "";
+      const modelsChain = formatChain(combo);
       const maxLen = 35;
       const displayModels = modelsChain.length > maxLen 
         ? modelsChain.substring(0, maxLen - 3) + "..." 
@@ -181,9 +188,9 @@ async function showComboDetail(comboId) {
   
   // Models is array of strings like ["ag/claude-sonnet-4-5", "kr/claude-sonnet-4.5"]
   const models = Array.isArray(combo.models) ? combo.models : [];
-  models.forEach((modelStr, index) => {
+  models.forEach((_, index) => {
     const arrow = index < models.length - 1 ? " →" : "  ";
-    const displayText = `${index + 1}. ${modelStr}${arrow}`;
+    const displayText = `${index + 1}. ${formatModelAt(combo, index)}${arrow}`;
     const padding = Math.max(0, 54 - displayText.length);
     console.log(`│    ${displayText}${" ".repeat(padding)} │`);
   });
@@ -198,7 +205,7 @@ async function showComboDetail(comboId) {
  * Format combo for menu display
  */
 function formatComboLabel(combo) {
-  const modelsChain = Array.isArray(combo.models) ? combo.models.map(formatModel).join(" → ") : "";
+  const modelsChain = formatChain(combo);
   const maxLen = 40;
   const displayModels = modelsChain.length > maxLen 
     ? modelsChain.substring(0, maxLen - 3) + "..." 
@@ -453,9 +460,7 @@ async function handleDeleteCombo(combos) {
   
   clearScreen();
   showStatus(`Combo: ${selectedCombo.name}`, "warning");
-  const modelsDisplay = Array.isArray(selectedCombo.models) 
-    ? selectedCombo.models.map(formatModel).join(" → ") 
-    : "";
+  const modelsDisplay = formatChain(selectedCombo);
   console.log(`Models: ${modelsDisplay}`);
   console.log();
   

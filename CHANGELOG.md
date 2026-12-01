@@ -41,8 +41,10 @@
 - **ClinePass**: add a quota tracker mapping the five-hour/weekly/monthly plan windows into the usage-limits dashboard
 - **Proxy Pools**: All/Enabled/Disabled status filter and Shift+click range selection; bulk actions and Select All now target only visible rows
 - **Models**: `/v1/models` publishes `thinking_levels`, and opencode settings derive the effort variants from the same source
+- **Combos**: optional per-model round-robin multiplier. ×2 is picked twice as often and ×-2 is picked half as often. A model with no number stays ×1. The multiplier control is shown only while the combo strategy is Round Robin. Fallback order is unchanged.
 
 ## Fixes
+- **Combos**: reject a multiplier list that does not match the models being saved, including a legacy import and a `models: null` update, and put the media combo editor back when that save fails
 - **Transport**: keep undici on 7.30.2 — undici 8 requires Node 22.19+, so 0.5.116 crashed every outbound `fetch` on older runtimes (`createZstdDecompress.bind` is undefined below Node 22.15). 7.30.2 carries the same security fixes and the stale-socket/happy-eyeballs transport work.
 - **Node floor**: declare `engines.node >= 20.18.1` in both packages (the root manifest had none, the CLI claimed `>=18`).
 - **SenseNova**: add `sensenova-intl` provider on `token.sensenova.ai` for international keys (the `.cn` host returns 401 Forbidden for them)

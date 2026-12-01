@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCombos, createCombo, getComboByName } from "@/lib/localDb";
+import { parseModelWeights } from "open-sse/services/comboWeights.js";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,7 @@ export async function GET() {
 export async function POST(request) {
   try {
     const body = await request.json();
-    const { name, models, kind } = body;
+    const { name, models, kind, modelWeights } = body;
 
     if (!name) {
       return NextResponse.json({ error: "Name is required" }, { status: 400 });
@@ -38,7 +39,12 @@ export async function POST(request) {
       return NextResponse.json({ error: "Combo name already exists" }, { status: 400 });
     }
 
-    const combo = await createCombo({ name, models: models || [], kind: kind || null });
+    const weights = parseModelWeights(models || [], modelWeights);
+    if (!weights.ok) {
+      return NextResponse.json({ error: weights.error }, { status: 400 });
+    }
+
+    const combo = await createCombo({ name, models: models || [], kind: kind || null, modelWeights: weights.value });
 
     return NextResponse.json(combo, { status: 201 });
   } catch (error) {
