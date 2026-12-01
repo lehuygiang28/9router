@@ -333,13 +333,15 @@ export default function ComboDetailPage() {
                     <div className="text-sm font-medium truncate">{p?.name || providerId}</div>
                     {model && <code className="text-[10px] text-text-muted font-mono truncate block">{model}</code>}
                   </div>
-                  <ComboShareControl
-                    weights={weights}
-                    index={idx}
-                    open={shareIndex === idx}
-                    onToggle={() => setShareIndex(shareIndex === idx ? null : idx)}
-                    onChange={(weight) => handleShareChange(idx, weight)}
-                  />
+                  {roundRobin && (
+                    <ComboShareControl
+                      weights={weights}
+                      index={idx}
+                      open={shareIndex === idx}
+                      onToggle={() => setShareIndex(shareIndex === idx ? null : idx)}
+                      onChange={(weight) => handleShareChange(idx, weight)}
+                    />
+                  )}
                   <div className="flex items-center gap-0.5">
                     <button onClick={() => handleMove(idx, -1)} disabled={idx === 0} className={`p-1 rounded ${idx === 0 ? "text-text-muted/20" : "text-text-muted hover:text-primary hover:bg-black/5"}`} title="Move up">
                       <span className="material-symbols-outlined text-[16px]">arrow_upward</span>

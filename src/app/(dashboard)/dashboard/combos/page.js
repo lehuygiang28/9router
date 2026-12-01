@@ -604,6 +604,7 @@ export default function CombosPage() {
           key={editingCombo.id}
           isOpen={!!editingCombo}
           combo={editingCombo}
+          roundRobin={comboStrategies[editingCombo.name]?.fallbackStrategy === "round-robin"}
           onClose={() => setEditingCombo(null)}
           onSave={(data) => handleUpdate(editingCombo.id, data)}
           activeProviders={activeProviders}
@@ -694,7 +695,7 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
                 <span className="text-xs text-text-muted italic">No models</span>
               ) : (
                 combo.models.slice(0, 3).map((model, index) => {
-                  const weight = normalizeWeight(combo.modelWeights?.[index]);
+                  const weight = current === "round-robin" ? normalizeWeight(combo.modelWeights?.[index]) : null;
                   return (
                     <code key={index} className="inline-flex items-center gap-1 rounded bg-black/5 px-1.5 py-0.5 font-mono text-xs text-text-muted dark:bg-white/5">
                       <span>{model}</span>
@@ -712,9 +713,6 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
                 <span className="text-[10px] text-text-muted">+{combo.models.length - 3} more</span>
               )}
             </div>
-            {hasCustomShare(combo.modelWeights) && current !== "round-robin" && (
-              <p className="mt-1 text-[10px] text-text-muted">Multipliers apply on Round Robin.</p>
-            )}
             {comboCaps && (
               <div className="mt-1 flex items-center gap-2 text-[10px] text-text-muted">
                 <span>ctx {fmtK(comboCaps.contextWindow)}</span>
@@ -1187,7 +1185,7 @@ function ModelItem({ id, index, model, isFirst, isLast, share, onEdit, onMoveUp,
   );
 }
 
-function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null }) {
+function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null, roundRobin = false }) {
   // Initialize state with combo values - key prop on parent handles reset on remount
   const [name, setName] = useState(combo?.name || "");
   const [rows, setRows] = useState(() => (combo?.models || []).map((model, i) => ({ model, weight: normalizeWeight(combo?.modelWeights?.[i]) })));
@@ -1342,7 +1340,7 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
                       model={model}
                       isFirst={index === 0}
                       isLast={index === modelItems.length - 1}
-                      share={
+                      share={roundRobin ? (
                         <ComboShareControl
                           weights={weights}
                           index={index}
@@ -1350,7 +1348,7 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
                           onToggle={() => setShareIndex(shareIndex === index ? null : index)}
                           onChange={(weight) => setRowAt(index, { weight })}
                         />
-                      }
+                      ) : null}
                       onEdit={(newVal) => setRowAt(index, { model: newVal })}
                       onMoveUp={() => handleMoveUp(index)}
                       onMoveDown={() => handleMoveDown(index)}

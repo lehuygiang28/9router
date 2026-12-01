@@ -53,7 +53,7 @@ function ModelItem({ index, model, isFirst, isLast, share, onEdit, onMoveUp, onM
 }
 
 // Reusable Combo create/edit modal. forcePrefix auto-prepends to name.
-export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null, forcePrefix = "", title }) {
+export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null, forcePrefix = "", title, roundRobin = false }) {
   // Strip prefix when editing existing combo so user only edits suffix
   const initialName = combo?.name
     ? (forcePrefix && combo.name.startsWith(forcePrefix) ? combo.name.slice(forcePrefix.length) : combo.name)
@@ -155,12 +155,12 @@ export default function ComboFormModal({ isOpen, combo, onClose, onSave, activeP
                 {models.map((model, index) => (
                   <ModelItem key={index} index={index} model={model}
                     isFirst={index === 0} isLast={index === models.length - 1}
-                    share={
+                    share={roundRobin ? (
                       <ComboShareControl weights={weights} index={index}
                         open={shareIndex === index}
                         onToggle={() => setShareIndex(shareIndex === index ? null : index)}
                         onChange={(weight) => setRowAt(index, { weight })} />
-                    }
+                    ) : null}
                     onEdit={(v) => setRowAt(index, { model: v })}
                     onMoveUp={() => handleMoveUp(index)}
                     onMoveDown={() => handleMoveDown(index)}
