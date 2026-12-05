@@ -62,6 +62,8 @@ export function validateChatOrResponsesBody(body) {
  * Chat tool_choice uses a nested function name. Responses uses a flat name.
  * Strings (auto / none / required) pass through.
  */
+const TOOL_NAME_MAX = 128;
+
 export function toResponsesToolChoice(choice) {
   if (choice == null) return undefined;
   if (typeof choice === "string") return choice;
@@ -71,9 +73,27 @@ export function toResponsesToolChoice(choice) {
     if (typeof name !== "string" || !name.trim()) return undefined;
     // Match normalizeCodexTools, which clips declared names at 128. A longer
     // choice would no longer match the declaration and get dropped.
-    return { type: choice.type, name: name.trim().slice(0, 128) };
+    return { type: choice.type, name: name.trim().slice(0, TOOL_NAME_MAX) };
   }
   return choice;
+}
+
+/** Names a named tool_choice can refer to, after the same 128-char clip. Null when tools were not sent. */
+export function declaredToolNames(tools) {
+  if (!Array.isArray(tools)) return null;
+  const names = new Set();
+  const add = (raw) => {
+    if (typeof raw === "string" && raw.trim()) names.add(raw.trim().slice(0, TOOL_NAME_MAX));
+  };
+  for (const tool of tools) {
+    if (!tool || typeof tool !== "object") continue;
+    add(tool.name);
+    add(tool.function?.name);
+    if (tool.type === "namespace" && Array.isArray(tool.tools)) {
+      for (const nested of tool.tools) add(nested?.name);
+    }
+  }
+  return names;
 }
 
 /**

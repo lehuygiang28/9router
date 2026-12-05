@@ -32,6 +32,21 @@ describe("chat → Codex Responses request fields", () => {
     }), true, null).tool_choice).toEqual({ type: "function", name: "get_time" });
   });
 
+  it("clips a long tool_choice name to the declared tool and drops an undeclared name", () => {
+    const long = "t".repeat(140);
+    const tools = [{ type: "function", function: { name: long, parameters: { type: "object", properties: {} } } }];
+    const clipped = openaiToOpenAIResponsesRequest("gpt-6.2-sol", chat({
+      tools,
+      tool_choice: { type: "function", function: { name: long } },
+    }), true, null);
+    expect(clipped.tool_choice).toEqual({ type: "function", name: long.slice(0, 128) });
+    const missing = openaiToOpenAIResponsesRequest("gpt-6.2-sol", chat({
+      tools,
+      tool_choice: { type: "function", function: { name: "not_declared" } },
+    }), true, null);
+    expect(missing.tool_choice).toBeUndefined();
+  });
+
   it("passes parallel_tool_calls through", () => {
     expect(openaiToOpenAIResponsesRequest("gpt-6.2-sol", chat({ parallel_tool_calls: true }), true, null).parallel_tool_calls).toBe(true);
     expect(openaiToOpenAIResponsesRequest("gpt-6.2-sol", chat({ parallel_tool_calls: false }), true, null).parallel_tool_calls).toBe(false);

@@ -18,6 +18,7 @@ import {
   clientRequestError,
   customToolInputFromArguments,
   customToolNamesFromTools,
+  declaredToolNames,
   hasUsableResponsesInput,
   toResponsesToolChoice,
   validateChatOrResponsesBody,
@@ -327,7 +328,12 @@ function buildReasoningInputItem(msg) {
 function applyResponsesSampling(result, body) {
   if (body.tool_choice !== undefined) {
     const mapped = toResponsesToolChoice(body.tool_choice);
-    if (mapped !== undefined) result.tool_choice = mapped;
+    const declared = declaredToolNames(body.tools);
+    const named = mapped && typeof mapped === "object" ? mapped.name : null;
+    // A named choice that is not in the declared tools is dropped. Sending it
+    // makes strict Responses upstreams 400. Strings (auto/none/required) stay.
+    if (mapped === undefined || (named && declared && !declared.has(named))) delete result.tool_choice;
+    else result.tool_choice = mapped;
   }
   if (typeof body.parallel_tool_calls === "boolean") result.parallel_tool_calls = body.parallel_tool_calls;
   applyResponsesTextFormat(result, body);
