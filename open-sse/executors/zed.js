@@ -20,6 +20,8 @@ import { initState } from "../translator/index.js";
 import { openaiToClaudeRequest } from "../translator/request/openai-to-claude.js";
 import { openaiToGeminiRequest } from "../translator/request/openai-to-gemini.js";
 import { openaiToOpenAIResponsesRequest } from "../translator/request/openai-responses.js";
+import { errorResponse } from "../utils/error.js";
+import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { claudeToOpenAIResponse } from "../translator/response/claude-to-openai.js";
 import { geminiToOpenAIResponse } from "../translator/response/gemini-to-openai.js";
 import { openaiResponsesToOpenAIResponse } from "../translator/response/openai-responses.js";
@@ -246,6 +248,10 @@ class ZedExecutor extends BaseExecutor {
   async execute({ model, body, stream, credentials, signal, log, proxyOptions = null, providerOverrides = null }) {
     const { provider } = await this.resolveModel(model, credentials, signal, log);
     const providerRequest = buildProviderRequest(provider, model, body, stream, credentials);
+    if (providerRequest?._clientError) {
+      const { status, message } = providerRequest._clientError;
+      return { response: errorResponse(status || HTTP_STATUS.BAD_REQUEST, message || "Invalid request") };
+    }
     const bodyRecord = body || {};
     const payload = {
       thread_id: bodyRecord.thread_id || credentials?._clientSessionId,

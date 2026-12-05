@@ -2,6 +2,8 @@
 
 Runnable JavaScript for **Custom routing → Advanced body transform**. Each `.js` file is copied as-is into the editor (must define `function transform(body) { … return body; }`).
 
+Codex (`cx/`) and Cursor do not need a script for `tool_choice`, `parallel_tool_calls`, `json_schema`, or `max_output_tokens`. That mapping lives in the Responses translator. See `docs/CODEX_CURSOR.md`.
+
 | Limit | Value |
 |--------|--------|
 | Language | JavaScript (strict mode in VM) |

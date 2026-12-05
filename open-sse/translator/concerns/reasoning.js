@@ -45,3 +45,33 @@ export function extractReasoningText(delta) {
   }
   return "";
 }
+
+// True when the client asked to see reasoning (effort, a summary, or include).
+export function clientRequestedReasoning(body) {
+  if (!body || typeof body !== "object") return false;
+  if (typeof body.reasoning_effort === "string" && body.reasoning_effort && body.reasoning_effort !== "none") return true;
+  const reasoning = body.reasoning;
+  if (reasoning && typeof reasoning === "object" && !Array.isArray(reasoning)) {
+    if (typeof reasoning.summary === "string" && reasoning.summary && reasoning.summary !== "none") return true;
+    if (typeof reasoning.effort === "string" && reasoning.effort && reasoning.effort !== "none") return true;
+  }
+  if (Array.isArray(body.include) && body.include.some((item) => typeof item === "string" && item.includes("reasoning"))) return true;
+  return false;
+}
+
+// Summary text is the user-facing reasoning. Raw item content (the chain of
+// thought) is included only when the client asked for reasoning.
+export function extractResponsesReasoningItem(item, { includeRaw = false } = {}) {
+  if (!item || typeof item !== "object" || item.type !== "reasoning") return "";
+  const parts = [];
+  const take = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const part of list) {
+      const text = typeof part === "string" ? part : part?.text;
+      if (typeof text === "string" && text) parts.push(text);
+    }
+  };
+  take(item.summary);
+  if (includeRaw) take(item.content);
+  return parts.join("\n");
+}

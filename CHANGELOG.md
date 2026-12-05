@@ -1,3 +1,11 @@
+# Unreleased
+
+## Fixes
+- **Codex**: translate Chat Completions onto the Responses wire Codex actually accepts. `tool_choice` (including `required`, `none`, and a named function), `parallel_tool_calls`, and `response_format` `json_schema` / `json_object` (`text.format`) are passed through. `max_tokens` and `max_completion_tokens` become `max_output_tokens`. `temperature`, `top_p`, `seed`, `stop`, and the other fields the ChatGPT backend rejects are dropped on purpose (see `docs/CODEX_CURSOR.md`).
+- **Codex**: chat streams include `delta.role` on the first chunk, end with `data: [DONE]`, and put usage on its own `choices: []` chunk when `stream_options.include_usage` is set. Streaming usage no longer adds the 2000-token buffer on top of Codex's reported prompt tokens.
+- **Codex**: an unknown model returns 404 `model_not_found` and does not cool the connection down. Empty `messages` / `input` and an invalid role return 400 instead of a made-up answer.
+- **Codex**: reasoning summary and reasoning text are exposed as `reasoning_content`. Custom / freeform tools (Cursor ApplyPatch) round-trip as JSON `{"input": ...}` on chat completions and as raw `custom_tool_call.input` on `/v1/responses`.
+
 # v0.5.123 (2026-11-22)
 
 ## Features
