@@ -18,6 +18,7 @@ import {
   clientRequestError,
   customToolInputFromArguments,
   customToolNamesFromTools,
+  hasUsableResponsesInput,
   toResponsesToolChoice,
   validateChatOrResponsesBody,
 } from "../concerns/responsesRequest.js";
@@ -346,8 +347,9 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
   const invalid = validateChatOrResponsesBody(body);
   if (invalid) return clientRequestError(invalid);
 
-  // Body already in Responses API format (e.g. Cursor calling /chat/completions with input[])
-  if (body.input) {
+  // Body already in Responses API format (e.g. Cursor calling /chat/completions with input[]).
+  // An empty input next to chat messages is not that shape — translate messages instead.
+  if (hasUsableResponsesInput(body)) {
     const out = { ...body, model, stream: true };
     applyResponsesSampling(out, body);
     return out;

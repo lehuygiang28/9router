@@ -66,6 +66,17 @@ describe("chat → Codex Responses request fields", () => {
     expect(completion.max_completion_tokens).toBeUndefined();
   });
 
+  it("translates messages when an empty input array is also present", () => {
+    const out = openaiToOpenAIResponsesRequest("gpt-6.2-sol", {
+      model: "gpt-6.2-sol",
+      input: [],
+      messages: [{ role: "user", content: "Say hi" }],
+    }, true, null);
+    expect(out._clientError).toBeUndefined();
+    const user = out.input.find((item) => item.role === "user");
+    expect(user.content[0].text).toBe("Say hi");
+  });
+
   it("rejects empty messages and an invalid role", () => {
     expect(openaiToOpenAIResponsesRequest("gpt-6.2-sol", { model: "gpt-6.2-sol", messages: [] }, true, null))
       .toEqual({ _clientError: { status: 400, message: "messages must not be empty" } });

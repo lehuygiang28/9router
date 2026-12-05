@@ -590,8 +590,11 @@ export function createSSEStream(options = {}) {
           streamDoneSent = true;
         }
 
-        // Chat Completions clients hang without the sentinel. Codex Responses
-        // streams close on response.completed and never send data: [DONE].
+        // Every OpenAI chat client needs the sentinel, not only Codex. Responses
+        // upstreams (Codex, and any other openai-responses target) close on
+        // response.completed and never send data: [DONE]. streamDoneSent skips
+        // this when the upstream or an earlier branch already emitted one.
+        // Claude, Gemini, and Responses clients use a different sourceFormat.
         if (sourceFormat === FORMATS.OPENAI && !streamDoneSent) {
           const doneOutput = "data: [DONE]\n\n";
           reqLogger?.appendConvertedChunk?.(doneOutput);

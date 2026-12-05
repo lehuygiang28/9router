@@ -15,33 +15,43 @@ function invalidRole(role) {
   return `Invalid message role: ${role === undefined ? "(missing)" : String(role)}`;
 }
 
+/** Non-empty Responses `input` (array or string). An empty array or blank string is absent. */
+export function hasUsableResponsesInput(body) {
+  const input = body?.input;
+  if (Array.isArray(input)) return input.length > 0;
+  if (typeof input === "string") return input.trim() !== "";
+  return false;
+}
+
 /**
  * Reject empty conversations and unknown roles before a placeholder user turn
  * can turn them into a 200. Returns an error string, or null when the body is usable.
  * A Responses `input` is enough on its own (Cursor posts that shape to /v1/chat/completions).
+ * An empty `input` next to a non-empty `messages` array is ignored — some clients send both.
  */
 export function validateChatOrResponsesBody(body) {
   if (!body || typeof body !== "object") return "Request body must be an object";
 
-  const hasInput = body.input !== undefined && body.input !== null;
+  const usableInput = hasUsableResponsesInput(body);
+  const hasMessages = Array.isArray(body.messages) && body.messages.length > 0;
   if (Array.isArray(body.messages)) {
-    if (body.messages.length === 0 && !hasInput) return "messages must not be empty";
+    if (body.messages.length === 0 && !usableInput) return "messages must not be empty";
     for (const msg of body.messages) {
       if (!msg || typeof msg !== "object") return "each message must be an object";
       if (!CHAT_ROLES.has(msg.role)) return invalidRole(msg.role);
     }
-  } else if (body.messages !== undefined && !hasInput) {
+  } else if (body.messages !== undefined && !usableInput) {
     return "messages must be an array";
   }
 
   if (Array.isArray(body.input)) {
-    if (body.input.length === 0) return "input must not be empty";
+    if (body.input.length === 0 && !hasMessages) return "input must not be empty";
     for (const item of body.input) {
       if (!item || typeof item !== "object" || Array.isArray(item)) continue;
       const isMessage = !item.type || item.type === RESPONSES_ITEM.MESSAGE;
       if (isMessage && !CHAT_ROLES.has(item.role)) return invalidRole(item.role);
     }
-  } else if (typeof body.input === "string" && body.input.trim() === "") {
+  } else if (typeof body.input === "string" && body.input.trim() === "" && !hasMessages) {
     return "input must not be empty";
   }
 
@@ -105,7 +115,12 @@ export function customToolNamesFromTools(tools) {
   return names;
 }
 
-/** Unwrap the chat `{"input": raw}` wrapper back into a custom tool's freeform input. */
+/**
+ * Unwrap the chat `{"input": raw}` wrapper back into a custom tool's freeform input.
+ * Only a string `input` is unwrapped (ApplyPatch and other freeform tools). A
+ * non-string `input` stays the raw arguments text — object-shaped custom inputs
+ * are out of scope.
+ */
 export function customToolInputFromArguments(value) {
   const text = typeof value === "string" ? value : value == null ? "" : JSON.stringify(value);
   try {

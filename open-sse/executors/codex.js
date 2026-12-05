@@ -14,7 +14,7 @@ import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
 import { errorResponse } from "../utils/error.js";
-import { validateChatOrResponsesBody } from "../translator/concerns/responsesRequest.js";
+import { hasUsableResponsesInput, validateChatOrResponsesBody } from "../translator/concerns/responsesRequest.js";
 
 // Codex ChatGPT backend accepts max_output_tokens and the Responses tool fields.
 // Everything else in this list is stripped on purpose — sending it returns 400
@@ -320,6 +320,11 @@ export class CodexExecutor extends BaseExecutor {
     const invalid = validateChatOrResponsesBody(args.body);
     if (invalid) {
       return { response: errorResponse(HTTP_STATUS.BAD_REQUEST, invalid) };
+    }
+    // This layer sends `input` only. Chat `messages` are translated before execute;
+    // an empty input here would reach Codex as a blank turn.
+    if (!hasUsableResponsesInput(args.body)) {
+      return { response: errorResponse(HTTP_STATUS.BAD_REQUEST, "input must not be empty") };
     }
 
     const imgCount = Array.isArray(args.body?.input) ? args.body.input.reduce((n, it) => n + (Array.isArray(it.content) ? it.content.filter(c => c.type === "image_url").length : 0), 0) : 0;
