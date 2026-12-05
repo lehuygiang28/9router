@@ -33,8 +33,14 @@ const CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS = ["selected model is at capacity", "m
 const CODEX_SSE_USER_OUTPUT_PATTERNS = [
   "event: response.output_text.delta",
   "event: response.function_call_arguments.delta",
+  "event: response.custom_tool_call_input.delta",
+  "event: response.reasoning_summary_text.delta",
+  "event: response.reasoning_text.delta",
   '"type":"response.output_text.delta"',
   '"type":"response.function_call_arguments.delta"',
+  '"type":"response.custom_tool_call_input.delta"',
+  '"type":"response.reasoning_summary_text.delta"',
+  '"type":"response.reasoning_text.delta"',
 ];
 const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 const CODEX_MODEL_CAPACITY_MESSAGE = "Selected model is at capacity. Please try a different model.";
@@ -555,10 +561,16 @@ export class CodexExecutor extends BaseExecutor {
       if (typeof body.parallel_tool_calls !== "boolean") body.parallel_tool_calls = false;
     }
 
-    // Extract thinking level from model name suffix
-    // e.g., gpt-5.3-codex-high → high, gpt-5.3-codex → medium (default)
-    const effortLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+    // Extract thinking level from model name suffix.
+    // Parentheses (gpt-6.2-sol(high)) and hyphens (gpt-5.3-codex-high) are both
+    // client-side effort tags. Neither is a Codex model id.
+    const effortLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
     let modelEffort = null;
+    const parenEffort = String(body.model || "").match(/^(.*)\(([^()]+)\)\s*$/);
+    if (parenEffort) {
+      body.model = parenEffort[1].trim();
+      modelEffort = parenEffort[2].trim().toLowerCase();
+    }
     for (const level of effortLevels) {
       if (body.model.endsWith(`-${level}`)) {
         modelEffort = level;

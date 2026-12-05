@@ -9,6 +9,7 @@ import { createResponsesApiTransformStream } from "../transformer/responsesTrans
 import { convertResponsesStreamToJson } from "../transformer/streamToJsonConverter.js";
 import { SSE_HEADERS_CORS } from "../utils/sseConstants.js";
 import { inheritChatResponseHeaders } from "../utils/providerHeaderRules.js";
+import { errorResponse } from "../utils/error.js";
 
 /**
  * Handle /v1/responses request
@@ -26,6 +27,10 @@ import { inheritChatResponseHeaders } from "../utils/providerHeaderRules.js";
 export async function handleResponsesCore({ body, modelInfo, credentials, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, connectionId }) {
   // Convert Responses API format to Chat Completions format
   const convertedBody = convertResponsesApiFormat(body);
+  if (convertedBody?._clientError) {
+    const { status, message } = convertedBody._clientError;
+    return { success: false, status: status || 400, error: message, response: errorResponse(status || 400, message) };
+  }
 
   // Preserve client's stream preference (matches OpenClaw behavior)
   // Default to false if omitted: Boolean(undefined) = false

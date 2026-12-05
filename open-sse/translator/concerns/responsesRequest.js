@@ -69,7 +69,9 @@ export function toResponsesToolChoice(choice) {
   if (choice.type === "function" || choice.type === "custom") {
     const name = typeof choice.name === "string" ? choice.name : choice.function?.name;
     if (typeof name !== "string" || !name.trim()) return undefined;
-    return { type: choice.type, name: name.trim() };
+    // Match normalizeCodexTools, which clips declared names at 128. A longer
+    // choice would no longer match the declaration and get dropped.
+    return { type: choice.type, name: name.trim().slice(0, 128) };
   }
   return choice;
 }

@@ -83,6 +83,10 @@ export function coerceResponsesOutput(value) {
  */
 export function convertResponsesApiFormat(body) {
   if (!body.input) return body;
+  // Do not let normalizeResponsesInput invent a "..." user turn for an empty input.
+  if ((Array.isArray(body.input) && body.input.length === 0) || (typeof body.input === "string" && body.input.trim() === "")) {
+    return { ...body, _clientError: { status: 400, message: "input must not be empty" } };
+  }
 
   const result = { ...body };
   result.messages = [];
@@ -133,7 +137,7 @@ export function convertResponsesApiFormat(body) {
         : item.content;
       result.messages.push({ role: item.role, content });
     }
-    else if (itemType === RESPONSES_ITEM.FUNCTION_CALL) {
+    else if (itemType === RESPONSES_ITEM.FUNCTION_CALL || itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) {
       // Start or append to assistant message with tool_calls
       if (!currentAssistantMsg) {
         currentAssistantMsg = {
@@ -144,16 +148,18 @@ export function convertResponsesApiFormat(body) {
       }
       // Skip items with empty/missing name — upstream APIs reject nameless tool calls (#444)
       if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
+      const custom = itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL;
+      const rawInput = typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "");
       currentAssistantMsg.tool_calls.push({
         id: item.call_id,
         type: OPENAI_BLOCK.FUNCTION,
         function: {
           name: item.name,
-          arguments: item.arguments
+          arguments: custom ? JSON.stringify({ input: rawInput }) : item.arguments
         }
       });
     }
-    else if (itemType === RESPONSES_ITEM.FUNCTION_CALL_OUTPUT) {
+    else if (itemType === RESPONSES_ITEM.FUNCTION_CALL_OUTPUT || itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL_OUTPUT) {
       // Flush assistant message first if exists
       if (currentAssistantMsg) {
         result.messages.push(currentAssistantMsg);

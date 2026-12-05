@@ -15,7 +15,7 @@ Cursor's custom OpenAI base URL posts a Responses-shaped body (`input`, flat too
 | `response_format: { type: "json_schema", json_schema }` | `text.format` (`type: "json_schema"`, plus `name` / `schema` / `strict`) | Without this mapping the model answers in prose. |
 | `response_format: { type: "json_object" }` | `text.format: { type: "json_object" }` | |
 | `reasoning_effort`, `reasoning.effort` | `reasoning.effort` | Unknown levels are clamped to a level the model lists. `summary: "auto"` is set when the client asked for reasoning, so a summary can come back. |
-| `reasoning` summary text | `delta.reasoning_content` on chat streams, `message.reasoning_content` on non-stream chat | Also filled from `response.reasoning_text.delta` when Codex sends that instead of a summary. |
+| `reasoning` summary text | `delta.reasoning_content` on chat streams, `message.reasoning_content` on non-stream chat | The user-facing summary is always passed through. Raw `reasoning_text` is included only when the client set `reasoning_effort`, `reasoning`, or an `include` entry that mentions reasoning. |
 
 ## Parameters Codex does not accept
 

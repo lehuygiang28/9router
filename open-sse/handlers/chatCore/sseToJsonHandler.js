@@ -7,7 +7,7 @@ import { openAICompletionToClaudeMessage } from "../../translator/concerns/claud
 import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
-import { extractReasoningText, extractResponsesReasoningItem } from "../../translator/concerns/reasoning.js";
+import { extractReasoningText, extractResponsesReasoningItem, clientRequestedReasoning } from "../../translator/concerns/reasoning.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
@@ -286,7 +286,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
         };
       } else {
         const message = { role: "assistant", content: textContent || (hasToolCalls ? null : "") };
-        const reasoningText = (jsonResponse.output || []).map(extractResponsesReasoningItem).filter(Boolean).join("\n");
+        const reasoningText = (jsonResponse.output || []).map((item) => extractResponsesReasoningItem(item, { includeRaw: clientRequestedReasoning(body) })).filter(Boolean).join("\n");
         if (reasoningText) message.reasoning_content = reasoningText;
         if (hasToolCalls) message.tool_calls = toolCalls;
         const responseDone = jsonResponse.status === "completed" || jsonResponse.status === "done";

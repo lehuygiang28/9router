@@ -86,6 +86,19 @@ describe("chat → Codex Responses request fields", () => {
     }, true, null)._clientError.message).toBe("Invalid message role: wizard");
   });
 
+  it("keeps a legacy function-role tool result", () => {
+    const out = openaiToOpenAIResponsesRequest("gpt-6.2-sol", {
+      model: "gpt-6.2-sol",
+      messages: [
+        { role: "user", content: "weather" },
+        { role: "assistant", content: null, tool_calls: [{ id: "call_w", type: "function", function: { name: "get_weather", arguments: "{\"city\":\"Hanoi\"}" } }] },
+        { role: "function", name: "get_weather", content: "24C" },
+      ],
+    }, true, null);
+    const result = out.input.find((item) => item.type === "function_call_output");
+    expect(result).toMatchObject({ call_id: "call_w", output: "24C" });
+  });
+
   it("keeps a Cursor custom tool as a custom_tool_call with raw input", () => {
     const patch = "*** Begin Patch\n*** Update File: a.txt\n@@\n-old\n+new\n*** End Patch";
     const out = openaiToOpenAIResponsesRequest("gpt-6.2-sol", {
@@ -156,10 +169,11 @@ describe("Codex executor keeps supported fields and drops the rest", () => {
     const payload = await result.response.json();
     expect(payload.error.message).toContain("Model not found");
     expect(payload.error.code).toBe("model_not_found");
-    expect(checkFallbackError(404, payload.error.message).shouldFallback).toBe(false);
+    expect(checkFallbackError(404, payload.error.message, 0, "codex").shouldFallback).toBe(false);
     expect(checkFallbackError(404, `[404]: ${payload.error.message}`, 0, "codex")).toEqual({
       shouldFallback: false, cooldownMs: 0, requestScoped: true,
     });
+    expect(checkFallbackError(404, "Model not found: nope", 0, "openai").shouldFallback).toBe(true);
     // A real plan-gate is still an account cooldown. Unknown names must not use that path.
     expect(checkFallbackError(400, "The model is not supported when using Codex with a ChatGPT account.", 0, "codex").shouldFallback).toBe(true);
     fetchMock.mockRestore();
@@ -232,13 +246,25 @@ describe("Responses stream → chat completions", () => {
     expect(JSON.parse(chunk.choices[0].delta.tool_calls[0].function.arguments)).toEqual({ input: "line\n\"quoted\"" });
   });
 
-  it("exposes reasoning summary and reasoning text as reasoning_content", () => {
-    const state = {};
-    const summary = openaiResponsesToOpenAIResponse({ type: "response.reasoning_summary_text.delta", delta: "sum" }, state);
-    const text = openaiResponsesToOpenAIResponse({ type: "response.reasoning_text.delta", delta: "more" }, state);
+  it("exposes a reasoning summary, and raw reasoning text only when the client asked", () => {
+    const summary = openaiResponsesToOpenAIResponse({ type: "response.reasoning_summary_text.delta", delta: "sum" }, {});
     expect(summary.choices[0].delta.reasoning_content).toBe("sum");
-    expect(text.choices[0].delta.reasoning_content).toBe("more");
     expect(summary.choices[0].delta.role).toBe("assistant");
+    expect(openaiResponsesToOpenAIResponse({ type: "response.reasoning_text.delta", delta: "secret" }, {})).toBeNull();
+    const asked = openaiResponsesToOpenAIResponse(
+      { type: "response.reasoning_text.delta", delta: "more" },
+      { exposeReasoning: true },
+    );
+    expect(asked.choices[0].delta.reasoning_content).toBe("more");
+  });
+
+  it("does not repeat the custom-tool JSON prefix when output_item.added is redelivered", () => {
+    const state = {};
+    const added = { type: "response.output_item.added", item: { id: "ctc_1", type: "custom_tool_call", call_id: "call_patch", name: "ApplyPatch" } };
+    const first = openaiResponsesToOpenAIResponse(added, state);
+    const again = openaiResponsesToOpenAIResponse(added, state);
+    expect(first.choices[0].delta.tool_calls[0].function.arguments).toBe("{\"input\":\"");
+    expect(again).toBeNull();
   });
 
   it("ends a chat stream with [DONE] and does not add the 2000-token usage buffer", async () => {

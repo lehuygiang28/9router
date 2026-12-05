@@ -58,10 +58,11 @@ const COOLDOWN = {
  */
 export const ERROR_RULES = [
   // --- Text-based rules (checked first, order = priority) ---
-  // Unknown model is the caller's mistake. A 404 here must not lock the
-  // connection (the generic 404 status rule below is for auth/account misses).
-  { text: "model not found", requestScoped: true },
-  { text: "model_not_found", requestScoped: true },
+  // Codex unknown-model 404s are the caller's typo. Other providers use the
+  // same words for "this account cannot access the model", which must still
+  // cool that connection (the generic 404 rule below).
+  { provider: "codex", text: "model not found", requestScoped: true },
+  { provider: "codex", text: "model_not_found", requestScoped: true },
   { provider: "codex", text: "model is not supported when using codex with a chatgpt account", cooldownMs: MAX_RATE_LIMIT_COOLDOWN_MS },
   // Intl gateway blocks affect the account/IP, so let the connection back off.
   { provider: "codebuddy-intl", text: "request illegal", backoff: true },

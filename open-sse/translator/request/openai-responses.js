@@ -448,9 +448,20 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
       }
     }
 
-    // Convert tool results - output must be a string for Responses API
-    if (msg.role === ROLE.TOOL) {
-      const callId = clampResponsesCallId(msg.tool_call_id);
+    // Convert tool results - output must be a string for Responses API.
+    // Legacy Chat Completions used role "function" (name + content, often no tool_call_id).
+    if (msg.role === ROLE.TOOL || msg.role === "function") {
+      let rawCallId = msg.tool_call_id;
+      if (!rawCallId && msg.role === "function" && msg.name) {
+        for (let i = result.input.length - 1; i >= 0; i--) {
+          const prior = result.input[i];
+          if (prior?.type === RESPONSES_ITEM.FUNCTION_CALL && prior.name === msg.name) {
+            rawCallId = prior.call_id;
+            break;
+          }
+        }
+      }
+      const callId = clampResponsesCallId(rawCallId || msg.name);
       const output = coerceResponsesOutput(msg.content);
       result.input.push(customCallIds.has(callId)
         ? { type: RESPONSES_ITEM.CUSTOM_TOOL_CALL_OUTPUT, call_id: callId, output }

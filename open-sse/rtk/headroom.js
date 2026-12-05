@@ -468,7 +468,8 @@ export async function compressWithHeadroom(body, { enabled, url, model, format, 
         { ...oai, input: undefined, messages: data.messages },
         false
       );
-      if (Array.isArray(responsesBody?.input)) body.input = responsesBody.input;
+      if (responsesBody?._clientError || !Array.isArray(responsesBody?.input)) return null;
+      body.input = responsesBody.input;
       if (diagnostics) diagnostics.after = captureSizeSnapshot(body);
       return data;
     }

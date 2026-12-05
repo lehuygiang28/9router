@@ -618,6 +618,8 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     const isCustom = item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL || item.type === "custom_tool_call";
     if (isCustom) {
       state.respCustomOpen ??= new Set();
+      // A redelivered output_item.added must not emit a second {"input":" prefix.
+      if (state.respCustomOpen.has(idx)) return null;
       state.respCustomOpen.add(idx);
     }
     return buildChunk(
@@ -720,7 +722,7 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
 
     const chunks = [];
     if (!state.reasoningStreamed && Array.isArray(data.response?.output)) {
-      const text = data.response.output.map(extractResponsesReasoningItem).filter(Boolean).join("\n");
+      const text = data.response.output.map((item) => extractResponsesReasoningItem(item, { includeRaw: !!state.exposeReasoning })).filter(Boolean).join("\n");
       if (text) {
         state.reasoningStreamed = true;
         chunks.push(buildChunk(chatMeta(state), withAssistantRole(state, reasoningDelta(text))));
@@ -770,11 +772,10 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     return null;
   }
 
-  // Reasoning summary / reasoning text → reasoning_content. Codex emits one or
-  // both depending on reasoning.summary; chat clients only read reasoning_content.
-  if (eventType === "response.reasoning_summary_text.delta"
-    || eventType === "response.reasoning_text.delta"
-    || eventType === "response.reasoning.delta") {
+  // Summary text is always safe to show. Raw reasoning_text is the chain of
+  // thought and is forwarded only when the client asked for reasoning.
+  const rawReasoningEvent = eventType === "response.reasoning_text.delta" || eventType === "response.reasoning.delta";
+  if (eventType === "response.reasoning_summary_text.delta" || (rawReasoningEvent && state.exposeReasoning)) {
     const delta = data.delta || data.text || "";
     if (!delta) return null;
     state.reasoningStreamed = true;
@@ -786,7 +787,7 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
 
   if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.REASONING || data.item?.type === "reasoning")) {
     if (state.reasoningStreamed) return null;
-    const text = extractResponsesReasoningItem(data.item);
+    const text = extractResponsesReasoningItem(data.item, { includeRaw: !!state.exposeReasoning });
     if (!text) return null;
     state.reasoningStreamed = true;
     return buildChunk(chatMeta(state), withAssistantRole(state, reasoningDelta(text)));

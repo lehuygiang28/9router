@@ -10,8 +10,18 @@ import { parseSSELine, formatSSE } from "../utils/streamHelpers.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
 import { stripUnsupportedParams } from "../translator/concerns/paramSupport.js";
 import { SSE_DONE } from "../utils/sseConstants.js";
+import { errorResponse } from "../utils/error.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import crypto from "crypto";
+
+function enqueueOpenAIChunks(controller, converted) {
+  const items = Array.isArray(converted) ? converted : [converted];
+  const encoder = new TextEncoder();
+  for (const item of items) {
+    if (!item) continue;
+    controller.enqueue(encoder.encode(formatSSE(item, "openai")));
+  }
+}
 
 export class GithubExecutor extends BaseExecutor {
   constructor() {
@@ -170,6 +180,10 @@ export class GithubExecutor extends BaseExecutor {
     this.prepareUpstreamHeaders(headers, providerOverrides);
 
     const transformedBody = openaiToOpenAIResponsesRequest(model, body, stream, credentials);
+    if (transformedBody?._clientError) {
+      const { status, message } = transformedBody._clientError;
+      return { response: errorResponse(status || HTTP_STATUS.BAD_REQUEST, message || "Invalid request") };
+    }
 
     log?.debug("GITHUB", "Sending translated request to /responses");
 
@@ -210,10 +224,7 @@ export class GithubExecutor extends BaseExecutor {
           }
 
           const converted = openaiResponsesToOpenAIResponse(parsed, state);
-          if (converted) {
-            const sseString = formatSSE(converted, "openai");
-            controller.enqueue(new TextEncoder().encode(sseString));
-          }
+          if (converted) enqueueOpenAIChunks(controller, converted);
         }
       },
       flush(controller) {
@@ -221,9 +232,7 @@ export class GithubExecutor extends BaseExecutor {
           const parsed = parseSSELine(buffer.trim());
           if (parsed && !parsed.done) {
             const converted = openaiResponsesToOpenAIResponse(parsed, state);
-            if (converted) {
-              controller.enqueue(new TextEncoder().encode(formatSSE(converted, "openai")));
-            }
+            if (converted) enqueueOpenAIChunks(controller, converted);
           }
         }
       }

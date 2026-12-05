@@ -1,7 +1,7 @@
 import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
-import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
+import { liftReasoningAliases, clientRequestedReasoning } from "../translator/concerns/reasoning.js";
 import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds } from "./streamHelpers.js";
@@ -82,7 +82,8 @@ export function createSSEStream(options = {}) {
         // it is in. Absent/undefined means "unknown", i.e. do not defer.
         targetFormat,
         // Chat clients ask for a trailing usage chunk with choices: [].
-        includeUsage: body?.stream_options?.include_usage === true }
+        includeUsage: body?.stream_options?.include_usage === true,
+        exposeReasoning: clientRequestedReasoning(body) }
     : null;
 
   let totalContentLength = 0;
@@ -445,7 +446,10 @@ export function createSSEStream(options = {}) {
             // buffer, or streaming prompt_tokens run ~2k above the non-stream path.
             // include_usage puts that usage on a following choices:[] chunk.
             const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
-            if (state.includeUsage && isFinishChunk) {
+            // Only Responses→chat splits usage onto a choices:[] chunk. Other
+            // providers (Claude message_delta) put usage on the finish chunk.
+            const splitResponsesUsage = state.includeUsage && targetFormat === FORMATS.OPENAI_RESPONSES;
+            if (splitResponsesUsage && isFinishChunk) {
               if (item.usage) delete item.usage;
             } else if (state.finishReason && isFinishChunk && state.usageAuthoritative && state.usage) {
               item.usage = filterUsageForFormat(state.usage, sourceFormat);
