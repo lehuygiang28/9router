@@ -45,3 +45,20 @@ export function extractReasoningText(delta) {
   }
   return "";
 }
+
+// Responses reasoning items carry a user-visible summary and, on some models,
+// the reasoning text itself. Either one is what a chat client can show.
+export function extractResponsesReasoningItem(item) {
+  if (!item || typeof item !== "object" || item.type !== "reasoning") return "";
+  const parts = [];
+  const take = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const part of list) {
+      const text = typeof part === "string" ? part : part?.text || part?.reasoning_text;
+      if (typeof text === "string" && text) parts.push(text);
+    }
+  };
+  take(item.summary);
+  take(item.content);
+  return parts.join("\n");
+}

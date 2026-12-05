@@ -7,7 +7,7 @@ import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
-import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
+import { reasoningDelta, extractReasoningText, extractResponsesReasoningItem } from "../concerns/reasoning.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../schema/index.js";
 
 /**
@@ -503,6 +503,37 @@ function computeFinishReason(state) {
     : OPENAI_FINISH.STOP;
 }
 
+function escapeJsonString(text) {
+  return JSON.stringify(String(text ?? "")).slice(1, -1);
+}
+
+// First chat chunk must carry delta.role. Later chunks stay role-free.
+function withAssistantRole(state, delta) {
+  if (state.roleSent) return delta;
+  state.roleSent = true;
+  return { role: ROLE.ASSISTANT, ...delta };
+}
+
+function chatMeta(state) {
+  return { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK };
+}
+
+// OpenAI only wants usage in the stream when the client asked for it, and then
+// on its own chunk with choices: [] — not glued to the finish or content chunk.
+function finishChunks(state, finalChunk) {
+  if (!state.includeUsage || !finalChunk.usage) return finalChunk;
+  const usage = finalChunk.usage;
+  delete finalChunk.usage;
+  return [finalChunk, {
+    id: finalChunk.id,
+    object: "chat.completion.chunk",
+    created: finalChunk.created,
+    model: finalChunk.model,
+    choices: [],
+    usage,
+  }];
+}
+
 /**
  * Translate OpenAI Responses API chunk to OpenAI Chat Completions format
  * This is for when Codex returns data and we need to send it to an OpenAI-compatible client
@@ -519,7 +550,7 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
 
     const finalChunk = buildChunk(
       { id: state.chatId || `chatcmpl-${Date.now()}`, created: state.created || Math.floor(Date.now() / 1000), model: state.model || MODEL_FALLBACK },
-      {},
+      withAssistantRole(state, {}),
       finishReason
     );
 
@@ -527,7 +558,7 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       finalChunk.usage = state.usage;
     }
 
-    return finalChunk;
+    return finishChunks(state, finalChunk);
   }
 
   // Handle different event types from Responses API
@@ -556,8 +587,8 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     if (!delta) return null;
 
     return buildChunk(
-      { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      { content: delta }
+      chatMeta(state),
+      withAssistantRole(state, { content: delta })
     );
   }
 
@@ -584,16 +615,27 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       if (key) state.respToolChatIndex.set(key, idx);
     }
 
+    const isCustom = item.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL || item.type === "custom_tool_call";
+    if (isCustom) {
+      state.respCustomOpen ??= new Set();
+      state.respCustomOpen.add(idx);
+    }
     return buildChunk(
-      { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      {
+      chatMeta(state),
+      withAssistantRole(state, {
         tool_calls: [{
           index: idx,
           id: state.currentToolCallId,
           type: OPENAI_BLOCK.FUNCTION,
-          function: { name: item.name || "", arguments: "" }
+          function: {
+            name: item.name || "",
+            // Custom tools have no JSON schema. Chat arguments must still be JSON,
+            // so the freeform input is wrapped as {"input":"..."} to match the
+            // request translator's synthetic function declaration.
+            arguments: isCustom ? "{\"input\":\"" : "",
+          }
         }]
-      }
+      })
     );
   }
 
@@ -605,11 +647,18 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
 
     const known = data.item_id ? state.respToolChatIndex?.get(data.item_id) : undefined;
     const idx = known ?? Math.max(0, (state.toolCallIndex || 1) - 1);
+    const isCustom = eventType === "response.custom_tool_call_input.delta" || state.respCustomOpen?.has(idx);
     state.respToolArgsEmitted ??= new Set();
     state.respToolArgsEmitted.add(idx);
+    if (isCustom) {
+      state.respCustomDeltas ??= new Set();
+      state.respCustomDeltas.add(idx);
+    }
     return buildChunk(
-      { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      { tool_calls: [{ index: idx, function: { arguments: argsDelta } }] }
+      chatMeta(state),
+      withAssistantRole(state, {
+        tool_calls: [{ index: idx, function: { arguments: isCustom ? escapeJsonString(argsDelta) : argsDelta } }]
+      })
     );
   }
 
@@ -619,14 +668,33 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
   if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.FUNCTION_CALL || data.item?.type === "custom_tool_call")) {
     const key = data.item?.id || data.item_id;
     const idx = (key && state.respToolChatIndex?.get(key)) ?? Math.max(0, (state.toolCallIndex || 1) - 1);
+    const isCustom = data.item?.type === RESPONSES_ITEM.CUSTOM_TOOL_CALL
+      || data.item?.type === "custom_tool_call"
+      || state.respCustomOpen?.has(idx);
+    if (isCustom) {
+      state.respCustomClosed ??= new Set();
+      if (state.respCustomClosed.has(idx)) return null;
+      state.respCustomClosed.add(idx);
+      const raw = typeof data.item?.input === "string" ? data.item.input : "";
+      const opened = state.respCustomOpen?.has(idx);
+      const hadDeltas = state.respCustomDeltas?.has(idx);
+      // added already wrote {"input":" ; deltas wrote the escaped body.
+      const argumentsDelta = !opened
+        ? JSON.stringify({ input: raw })
+        : (hadDeltas ? "\"}" : `${escapeJsonString(raw)}"}`);
+      return buildChunk(
+        chatMeta(state),
+        withAssistantRole(state, { tool_calls: [{ index: idx, function: { arguments: argumentsDelta } }] })
+      );
+    }
     const fullArgs = data.item?.arguments;
     if (typeof fullArgs === "string" && fullArgs) {
       state.respToolArgsEmitted ??= new Set();
       if (!state.respToolArgsEmitted.has(idx)) {
         state.respToolArgsEmitted.add(idx);
         return buildChunk(
-          { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-          { tool_calls: [{ index: idx, function: { arguments: fullArgs } }] }
+          chatMeta(state),
+          withAssistantRole(state, { tool_calls: [{ index: idx, function: { arguments: fullArgs } }] })
         );
       }
     }
@@ -645,6 +713,18 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       const cacheReadTokens = responseUsage.input_tokens_details?.cached_tokens || responseUsage.cache_read_input_tokens || 0;
       
       state.usage = buildUsage({ promptTokens: inputTokens, completionTokens: outputTokens, totalTokens: inputTokens + outputTokens, cachedTokens: cacheReadTokens });
+      // Real Responses usage. stream.js must not add the 2000-token estimate buffer
+      // on top, or streaming prompt_tokens disagree with the non-stream JSON path.
+      state.usageAuthoritative = true;
+    }
+
+    const chunks = [];
+    if (!state.reasoningStreamed && Array.isArray(data.response?.output)) {
+      const text = data.response.output.map(extractResponsesReasoningItem).filter(Boolean).join("\n");
+      if (text) {
+        state.reasoningStreamed = true;
+        chunks.push(buildChunk(chatMeta(state), withAssistantRole(state, reasoningDelta(text))));
+      }
     }
     
     if (!state.finishReasonSent) {
@@ -654,8 +734,8 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       state.finishReason = finishReason; // Mark for usage injection in stream.js
       
       const finalChunk = buildChunk(
-        { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-        {},
+        chatMeta(state),
+        withAssistantRole(state, {}),
         finishReason
       );
 
@@ -663,10 +743,11 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       if (state.usage && typeof state.usage === "object") {
         finalChunk.usage = state.usage;
       }
-      
-      return finalChunk;
+      const finished = finishChunks(state, finalChunk);
+      chunks.push(...(Array.isArray(finished) ? finished : [finished]));
     }
-    return null;
+    if (chunks.length === 1) return chunks[0];
+    return chunks.length ? chunks : null;
   }
 
   // Error events from Responses API (e.g. model_not_found)
@@ -689,14 +770,26 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
     return null;
   }
 
-  // Reasoning summary delta → emit as reasoning_content for client thinking display
-  if (eventType === "response.reasoning_summary_text.delta") {
-    const delta = data.delta || "";
+  // Reasoning summary / reasoning text → reasoning_content. Codex emits one or
+  // both depending on reasoning.summary; chat clients only read reasoning_content.
+  if (eventType === "response.reasoning_summary_text.delta"
+    || eventType === "response.reasoning_text.delta"
+    || eventType === "response.reasoning.delta") {
+    const delta = data.delta || data.text || "";
     if (!delta) return null;
+    state.reasoningStreamed = true;
     return buildChunk(
-      { id: state.chatId, created: state.created, model: state.model || MODEL_FALLBACK },
-      reasoningDelta(delta)
+      chatMeta(state),
+      withAssistantRole(state, reasoningDelta(delta))
     );
+  }
+
+  if (eventType === "response.output_item.done" && (data.item?.type === RESPONSES_ITEM.REASONING || data.item?.type === "reasoning")) {
+    if (state.reasoningStreamed) return null;
+    const text = extractResponsesReasoningItem(data.item);
+    if (!text) return null;
+    state.reasoningStreamed = true;
+    return buildChunk(chatMeta(state), withAssistantRole(state, reasoningDelta(text)));
   }
 
   // Ignore other events

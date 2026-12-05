@@ -13,6 +13,14 @@ import {
   coerceResponsesOutput,
 } from "../formats/responsesApi.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
+import {
+  applyResponsesTextFormat,
+  clientRequestError,
+  customToolInputFromArguments,
+  customToolNamesFromTools,
+  toResponsesToolChoice,
+  validateChatOrResponsesBody,
+} from "../concerns/responsesRequest.js";
 
 const MAX_TOOL_NAME_LEN = 128;
 
@@ -315,19 +323,33 @@ function buildReasoningInputItem(msg) {
   return item;
 }
 
+function applyResponsesSampling(result, body) {
+  if (body.tool_choice !== undefined) {
+    const mapped = toResponsesToolChoice(body.tool_choice);
+    if (mapped !== undefined) result.tool_choice = mapped;
+  }
+  if (typeof body.parallel_tool_calls === "boolean") result.parallel_tool_calls = body.parallel_tool_calls;
+  applyResponsesTextFormat(result, body);
+  if (result.max_output_tokens === undefined) {
+    if (body.max_completion_tokens !== undefined) result.max_output_tokens = body.max_completion_tokens;
+    else if (body.max_tokens !== undefined) result.max_output_tokens = body.max_tokens;
+  }
+  delete result.max_tokens;
+  delete result.max_completion_tokens;
+}
+
 /**
- * Convert OpenAI Chat Completions to OpenAI Responses API format
+ * Convert OpenAI Chat Completions to OpenAI Responses API format.
+ * Returns `{ _clientError }` for an empty conversation or an invalid role.
  */
 export function openaiToOpenAIResponsesRequest(model, body, stream, credentials) {
-  // Body already in Responses API format (e.g. Cursor CLI calling /chat/completions with input[])
+  const invalid = validateChatOrResponsesBody(body);
+  if (invalid) return clientRequestError(invalid);
+
+  // Body already in Responses API format (e.g. Cursor calling /chat/completions with input[])
   if (body.input) {
     const out = { ...body, model, stream: true };
-    if (out.max_output_tokens === undefined) {
-      if (out.max_completion_tokens !== undefined) out.max_output_tokens = out.max_completion_tokens;
-      else if (out.max_tokens !== undefined) out.max_output_tokens = out.max_tokens;
-    }
-    delete out.max_tokens;
-    delete out.max_completion_tokens;
+    applyResponsesSampling(out, body);
     return out;
   }
 
@@ -341,6 +363,8 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
   // Extract system message as instructions
   let hasSystemMessage = false;
   const messages = body.messages || [];
+  const customToolNames = customToolNamesFromTools(body.tools);
+  const customCallIds = new Set();
 
   for (const msg of messages) {
     if (msg.role === ROLE.SYSTEM || msg.role === ROLE.DEVELOPER) {
@@ -401,22 +425,34 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
         // Skip nameless calls — strict Responses upstreams reject them (#444)
         const name = typeof tc.function?.name === "string" ? tc.function.name.trim() : "";
         if (!name) continue;
-        result.input.push({
-          type: RESPONSES_ITEM.FUNCTION_CALL,
-          call_id: clampResponsesCallId(tc.id),
-          name: name.slice(0, MAX_TOOL_NAME_LEN),
-          arguments: coerceResponsesArguments(tc.function?.arguments)
-        });
+        const callId = clampResponsesCallId(tc.id);
+        const clipped = name.slice(0, MAX_TOOL_NAME_LEN);
+        if (customToolNames.has(name) || customToolNames.has(clipped)) {
+          customCallIds.add(callId);
+          result.input.push({
+            type: RESPONSES_ITEM.CUSTOM_TOOL_CALL,
+            call_id: callId,
+            name: clipped,
+            input: customToolInputFromArguments(tc.function?.arguments)
+          });
+        } else {
+          result.input.push({
+            type: RESPONSES_ITEM.FUNCTION_CALL,
+            call_id: callId,
+            name: clipped,
+            arguments: coerceResponsesArguments(tc.function?.arguments)
+          });
+        }
       }
     }
 
     // Convert tool results - output must be a string for Responses API
     if (msg.role === ROLE.TOOL) {
-      result.input.push({
-        type: RESPONSES_ITEM.FUNCTION_CALL_OUTPUT,
-        call_id: clampResponsesCallId(msg.tool_call_id),
-        output: coerceResponsesOutput(msg.content)
-      });
+      const callId = clampResponsesCallId(msg.tool_call_id);
+      const output = coerceResponsesOutput(msg.content);
+      result.input.push(customCallIds.has(callId)
+        ? { type: RESPONSES_ITEM.CUSTOM_TOOL_CALL_OUTPUT, call_id: callId, output }
+        : { type: RESPONSES_ITEM.FUNCTION_CALL_OUTPUT, call_id: callId, output });
     }
   }
 
@@ -444,20 +480,16 @@ export function openaiToOpenAIResponsesRequest(model, body, stream, credentials)
     }).filter(Boolean);
   }
 
-  // Pass through other relevant fields
+  // Pass through other relevant fields.
+  // temperature / top_p are forwarded for Responses providers that accept them.
+  // The Codex executor drops the ones its backend rejects; see docs/CODEX_CURSOR.md.
   if (body.temperature !== undefined) result.temperature = body.temperature;
-  if (body.max_output_tokens !== undefined) {
-    result.max_output_tokens = body.max_output_tokens;
-  } else if (body.max_completion_tokens !== undefined) {
-    result.max_output_tokens = body.max_completion_tokens;
-  } else if (body.max_tokens !== undefined) {
-    result.max_output_tokens = body.max_tokens;
-  }
   if (body.top_p !== undefined) result.top_p = body.top_p;
   if (body.reasoning !== undefined) result.reasoning = body.reasoning;
   if (body.reasoning_effort !== undefined) result.reasoning = { effort: body.reasoning_effort, summary: "auto" };
   if (body.service_tier !== undefined) result.service_tier = body.service_tier;
   if (body.prompt_cache_key !== undefined) result.prompt_cache_key = body.prompt_cache_key;
+  applyResponsesSampling(result, body);
 
   return result;
 }
