@@ -149,7 +149,7 @@ describe("CodexExecutor image handling", () => {
     };
 
     await executor.execute({
-      model: "gpt-5.3-codex",
+      model: "gpt-5.6-sol",
       body,
       stream: true,
       credentials: { accessToken: "test" },

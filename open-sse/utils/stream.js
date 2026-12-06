@@ -1,7 +1,7 @@
 import { translateResponse, initState } from "../translator/index.js";
 import { FORMATS } from "../translator/formats.js";
 import { PROVIDERS } from "../config/providers.js";
-import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
+import { liftReasoningAliases, clientRequestedReasoning } from "../translator/concerns/reasoning.js";
 import { trackPendingRequest, appendRequestLog } from "@/lib/usageDb.js";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
 import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds } from "./streamHelpers.js";
@@ -80,7 +80,10 @@ export function createSSEStream(options = {}) {
         // hop of a pivot, and on the terminal null chunk the pivot drops it — so a
         // translator that defers closing events until flush needs to know which case
         // it is in. Absent/undefined means "unknown", i.e. do not defer.
-        targetFormat }
+        targetFormat,
+        // Chat clients ask for a trailing usage chunk with choices: [].
+        includeUsage: body?.stream_options?.include_usage === true,
+        exposeReasoning: clientRequestedReasoning(body) }
     : null;
 
   let totalContentLength = 0;
@@ -438,9 +441,19 @@ export function createSSEStream(options = {}) {
               continue; // Skip this empty chunk
             }
 
-            // Inject estimated usage if finish chunk has no valid usage
+            // Inject estimated usage if finish chunk has no valid usage.
+            // Responses-reported usage is authoritative: do not add the 2000-token
+            // buffer, or streaming prompt_tokens run ~2k above the non-stream path.
+            // include_usage puts that usage on a following choices:[] chunk.
             const isFinishChunk = item.type === "message_delta" || item.choices?.[0]?.finish_reason;
-            if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
+            // Only Responses→chat splits usage onto a choices:[] chunk. Other
+            // providers (Claude message_delta) put usage on the finish chunk.
+            const splitResponsesUsage = state.includeUsage && targetFormat === FORMATS.OPENAI_RESPONSES;
+            if (splitResponsesUsage && isFinishChunk) {
+              if (item.usage) delete item.usage;
+            } else if (state.finishReason && isFinishChunk && state.usageAuthoritative && state.usage) {
+              item.usage = filterUsageForFormat(state.usage, sourceFormat);
+            } else if (state.finishReason && isFinishChunk && !hasValidUsage(item.usage) && totalContentLength > 0) {
               const estimated = estimateUsage(body, totalContentLength, sourceFormat);
               item.usage = filterUsageForFormat(estimated, sourceFormat); // Filter + already has buffer
               state.usage = estimated;
@@ -578,6 +591,18 @@ export function createSSEStream(options = {}) {
           reqLogger?.appendConvertedChunk?.(doneOutput);
           controller.enqueue(sharedEncoder.encode(doneOutput));
           openAIResponsesDoneSent = true;
+          streamDoneSent = true;
+        }
+
+        // Every OpenAI chat client needs the sentinel, not only Codex. Responses
+        // upstreams (Codex, and any other openai-responses target) close on
+        // response.completed and never send data: [DONE]. streamDoneSent skips
+        // this when the upstream or an earlier branch already emitted one.
+        // Claude, Gemini, and Responses clients use a different sourceFormat.
+        if (sourceFormat === FORMATS.OPENAI && !streamDoneSent) {
+          const doneOutput = "data: [DONE]\n\n";
+          reqLogger?.appendConvertedChunk?.(doneOutput);
+          controller.enqueue(sharedEncoder.encode(doneOutput));
           streamDoneSent = true;
         }
 

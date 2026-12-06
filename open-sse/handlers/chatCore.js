@@ -217,6 +217,11 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     if (clientTool === "claude") normalizeClaudePassthrough(translatedBody, translatedBody.model);
   } else {
     translatedBody = translateRequest(sourceFormat, targetFormat, upstreamModel, body, stream, credentials, provider, reqLogger, stripList, connectionId, clientTool);
+    if (translatedBody?._clientError) {
+      const { status, message } = translatedBody._clientError;
+      trackPendingRequest(model, provider, connectionId, false, true);
+      return createErrorResult(status || HTTP_STATUS.BAD_REQUEST, message || "Invalid request");
+    }
     if (!translatedBody) {
       trackPendingRequest(model, provider, connectionId, false, true);
       return createErrorResult(HTTP_STATUS.BAD_REQUEST, `Failed to translate request for ${sourceFormat} → ${targetFormat}`);

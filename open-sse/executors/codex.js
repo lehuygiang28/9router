@@ -13,6 +13,19 @@ import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/
 import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
+import { errorResponse } from "../utils/error.js";
+import { hasUsableResponsesInput, validateChatOrResponsesBody } from "../translator/concerns/responsesRequest.js";
+
+// Codex ChatGPT backend accepts max_output_tokens and the Responses tool fields.
+// Everything else in this list is stripped on purpose — sending it returns 400
+// "unsupported parameter" and used to look like a silent ignore. See docs/CODEX_CURSOR.md.
+const CODEX_DROPPED_PARAMS = [
+  "temperature", "top_p", "frequency_penalty", "presence_penalty",
+  "logprobs", "top_logprobs", "n", "seed", "stop",
+  "max_tokens", "max_completion_tokens",
+  "user", "prompt_cache_retention", "metadata", "stream_options",
+  "safety_identifier", "previous_response_id", "response_format",
+];
 
 // SSE error patterns inside 200-OK bodies. Some retry same account first; capacity rotates accounts.
 const CODEX_SSE_RETRY_PATTERNS = ["server_is_overloaded", "service_unavailable_error"];
@@ -20,8 +33,14 @@ const CODEX_SSE_ACCOUNT_FALLBACK_PATTERNS = ["selected model is at capacity", "m
 const CODEX_SSE_USER_OUTPUT_PATTERNS = [
   "event: response.output_text.delta",
   "event: response.function_call_arguments.delta",
+  "event: response.custom_tool_call_input.delta",
+  "event: response.reasoning_summary_text.delta",
+  "event: response.reasoning_text.delta",
   '"type":"response.output_text.delta"',
   '"type":"response.function_call_arguments.delta"',
+  '"type":"response.custom_tool_call_input.delta"',
+  '"type":"response.reasoning_summary_text.delta"',
+  '"type":"response.reasoning_text.delta"',
 ];
 const CODEX_SSE_PEEK_BYTES = 256 * 1024;
 const CODEX_MODEL_CAPACITY_MESSAGE = "Selected model is at capacity. Please try a different model.";
@@ -47,8 +66,30 @@ const CODEX_PASSTHROUGH_TOOL_TYPES = new Set(["custom"]);
 const RESPONSES_API_ALLOWLIST = new Set([
   "model", "input", "instructions", "tools", "tool_choice", "stream", "store",
   "reasoning", "service_tier", "include", "prompt_cache_key", "client_metadata",
-  "text", "parallel_tool_calls"
+  "text", "parallel_tool_calls", "max_output_tokens"
 ]);
+
+const CODEX_EFFORT_SUFFIXES = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+
+/** Catalog id, ignoring a thinking suffix the client or executor would strip. */
+export function codexModelBase(model) {
+  let id = String(model || "").trim();
+  if (id.includes("/")) id = id.slice(id.lastIndexOf("/") + 1);
+  id = id.replace(/\([^()]+\)\s*$/, "").trim();
+  for (const level of CODEX_EFFORT_SUFFIXES) {
+    if (id.endsWith(`-${level}`)) {
+      id = id.slice(0, -(level.length + 1));
+      break;
+    }
+  }
+  return id;
+}
+
+export function isKnownCodexModel(model) {
+  const base = codexModelBase(model);
+  if (!base) return false;
+  return getProviderModels("cx").some((entry) => entry.id === base || entry.upstreamModelId === base);
+}
 
 // Convert role=system → role=developer in body.input (keeps content in cacheable prefix)
 function convertSystemToDeveloperRole(body) {
@@ -277,6 +318,21 @@ export class CodexExecutor extends BaseExecutor {
   }
 
   async execute(args) {
+    const requested = args.body?.model || args.model;
+    if (!isKnownCodexModel(requested) && !isKnownCodexModel(args.model)) {
+      const name = codexModelBase(requested) || String(requested || "");
+      return { response: errorResponse(HTTP_STATUS.NOT_FOUND, `Model not found: ${name}`) };
+    }
+    const invalid = validateChatOrResponsesBody(args.body);
+    if (invalid) {
+      return { response: errorResponse(HTTP_STATUS.BAD_REQUEST, invalid) };
+    }
+    // This layer sends `input` only. Chat `messages` are translated before execute;
+    // an empty input here would reach Codex as a blank turn.
+    if (!hasUsableResponsesInput(args.body)) {
+      return { response: errorResponse(HTTP_STATUS.BAD_REQUEST, "input must not be empty") };
+    }
+
     const imgCount = Array.isArray(args.body?.input) ? args.body.input.reduce((n, it) => n + (Array.isArray(it.content) ? it.content.filter(c => c.type === "image_url").length : 0), 0) : 0;
     const inputLen = Array.isArray(args.body?.input) ? args.body.input.length : 0;
     dbg("CODEX", `execute start | inputItems=${inputLen} | images=${imgCount} | sessionId=${this._currentSessionId || "pending"}`);
@@ -416,9 +472,15 @@ export class CodexExecutor extends BaseExecutor {
     delete body._compact;
     // Resolve conversation-stable session_id (priority: body → assistant-text → workspace → machine)
     this._currentSessionId = resolveCacheSessionId(body, credentials);
-    // Convert string input to array format (Codex API requires input as array)
-    const normalized = normalizeResponsesInput(body.input);
-    if (normalized) body.input = normalized;
+    // Convert string input to array format (Codex API requires input as array).
+    // Leave an empty input empty — normalizeResponsesInput would invent a "..."
+    // user turn, which is what made messages:[] return 200.
+    const inputEmpty = (Array.isArray(body.input) && body.input.length === 0)
+      || (typeof body.input === "string" && body.input.trim() === "");
+    if (!inputEmpty) {
+      const normalized = normalizeResponsesInput(body.input);
+      if (normalized) body.input = normalized;
+    }
     const upstreamModel = getModelUpstreamId("cx", body.model || model);
     // Register hosted search before choosing transport; Lite cannot execute it.
     const autoWebSearch = body._autoCodexWebSearch === true;
@@ -448,10 +510,8 @@ export class CodexExecutor extends BaseExecutor {
     const responsesLite = isCodexResponsesLiteModel(upstreamModel)
       && !body.tools?.some?.(tool => tool?.type === "web_search");
 
-    // Ensure input is present and non-empty (Codex API rejects empty input)
-    if (!body.input || (Array.isArray(body.input) && body.input.length === 0)) {
-      body.input = [{ type: "message", role: "user", content: [{ type: "input_text", text: "..." }] }];
-    }
+    // Empty input is a client error. Do not invent a user turn — that used to
+    // return 200 with a generic answer for `messages: []` and bad roles.
 
     // Keep system prompts in body.input as role=developer so they stay in the cacheable prefix
     convertSystemToDeveloperRole(body);
@@ -496,15 +556,21 @@ export class CodexExecutor extends BaseExecutor {
       body.instructions = "";
       body.tools = null;
       body.tool_choice ||= "auto";
-      body.parallel_tool_calls = false;
-    } else {
-      delete body.parallel_tool_calls;
+      // Lite defaults to serial calls. An explicit client true/false is kept
+      // so parallel_tool_calls is not silently forced off.
+      if (typeof body.parallel_tool_calls !== "boolean") body.parallel_tool_calls = false;
     }
 
-    // Extract thinking level from model name suffix
-    // e.g., gpt-5.3-codex-high → high, gpt-5.3-codex → medium (default)
-    const effortLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'];
+    // Extract thinking level from model name suffix.
+    // Parentheses (gpt-6.2-sol(high)) and hyphens (gpt-5.3-codex-high) are both
+    // client-side effort tags. Neither is a Codex model id.
+    const effortLevels = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
     let modelEffort = null;
+    const parenEffort = String(body.model || "").match(/^(.*)\(([^()]+)\)\s*$/);
+    if (parenEffort) {
+      body.model = parenEffort[1].trim();
+      modelEffort = parenEffort[2].trim().toLowerCase();
+    }
     for (const level of effortLevels) {
       if (body.model.endsWith(`-${level}`)) {
         modelEffort = level;
@@ -525,29 +591,17 @@ export class CodexExecutor extends BaseExecutor {
     if (responsesLite) body.reasoning.context = "all_turns";
     delete body.reasoning_effort;
 
-    // Include reasoning encrypted content (required by Codex backend for reasoning models)
+    // Include reasoning encrypted content (required by Codex for multi-turn).
+    // Merge with anything the client already asked for (reasoning summary, etc.).
     if (body.reasoning && body.reasoning.effort && body.reasoning.effort !== 'none') {
-      body.include = ["reasoning.encrypted_content"];
+      const include = new Set(Array.isArray(body.include) ? body.include.filter((item) => typeof item === "string") : []);
+      include.add("reasoning.encrypted_content");
+      body.include = [...include];
     }
 
-    // Remove unsupported parameters for Codex API
-    delete body.temperature;
-    delete body.top_p;
-    delete body.frequency_penalty;
-    delete body.presence_penalty;
-    delete body.logprobs;
-    delete body.top_logprobs;
-    delete body.n;
-    delete body.seed;
-    delete body.max_tokens;
-    delete body.max_completion_tokens;
-    delete body.max_output_tokens; // Responses API clients send this but Codex rejects it
-    delete body.user; // Cursor sends this but Codex doesn't support it
-    delete body.prompt_cache_retention; // Cursor sends this but Codex doesn't support it
-    delete body.metadata; // Cursor sends this but Codex doesn't support it
-    delete body.stream_options; // Cursor sends this but Codex doesn't support it
-    delete body.safety_identifier; // Droid CLI sends this but Codex doesn't support it
-    delete body.previous_response_id; // store=false → backend can't resolve previous resp; avoid 404
+    // Drop parameters the ChatGPT Codex backend rejects. max_output_tokens stays
+    // (Responses text.format / tool_choice / parallel_tool_calls stay via the allowlist).
+    for (const key of CODEX_DROPPED_PARAMS) delete body[key];
 
     if (body.service_tier === "fast") body.service_tier = "priority";
     if (body.service_tier && body.service_tier !== "priority") delete body.service_tier;

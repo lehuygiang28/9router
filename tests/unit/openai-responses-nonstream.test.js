@@ -138,6 +138,39 @@ describe("forced-SSE JSON path for a Responses-API client behind a chat upstream
     });
   });
 
+  it("wraps Codex custom tool input and keeps reasoning on a chat client", async () => {
+    const encoder = new TextEncoder();
+    const patch = "*** Begin Patch\n+x\n*** End Patch";
+    const events = [
+      ["response.output_item.done", { type: "response.output_item.done", output_index: 0, item: { type: "reasoning", id: "rs_1", summary: [{ type: "summary_text", text: "checked the file" }] } }],
+      ["response.output_item.done", { type: "response.output_item.done", output_index: 1, item: { type: "custom_tool_call", call_id: "call_patch", name: "ApplyPatch", input: patch } }],
+      ["response.completed", { type: "response.completed", response: { status: "completed", usage: { input_tokens: 30, output_tokens: 8 } } }],
+    ];
+    const raw = events.map(([name, data]) => `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`).join("");
+    const result = await handleForcedSSEToJson({
+      providerResponse: new Response(new ReadableStream({
+        start(controller) { controller.enqueue(encoder.encode(raw)); controller.close(); }
+      }), { headers: { "content-type": "text/event-stream" } }),
+      sourceFormat: FORMATS.OPENAI,
+      targetFormat: FORMATS.OPENAI_RESPONSES,
+      provider: "codex",
+      model: "gpt-6.2-sol",
+      body: { model: "gpt-6.2-sol", messages: [{ role: "user", content: "edit" }] },
+      stream: false,
+      requestStartTime: Date.now(),
+      connectionId: "test-connection",
+      clientRawRequest: { endpoint: "/v1/chat/completions" },
+      trackDone: vi.fn(),
+      appendLog: vi.fn(),
+    });
+    expect(result.success).toBe(true);
+    const json = await result.response.json();
+    expect(json.object).toBe("chat.completion");
+    expect(json.choices[0].message.reasoning_content).toBe("checked the file");
+    expect(JSON.parse(json.choices[0].message.tool_calls[0].function.arguments)).toEqual({ input: patch });
+    expect(json.usage.prompt_tokens).toBe(30);
+  });
+
   it("still returns chat.completion for a plain chat client", async () => {
     const result = await handleForcedSSEToJson(sseCtx(FORMATS.OPENAI, FORMATS.OPENAI));
     expect(result.success).toBe(true);
