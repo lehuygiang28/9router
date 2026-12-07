@@ -384,7 +384,8 @@ export class CodexExecutor extends BaseExecutor {
 
   async execute(args) {
     const requested = args.body?.model || args.model;
-    if (!isKnownCodexModel(requested) && !isKnownCodexModel(args.model)) {
+    const hasModel = Boolean(String(requested || args.model || "").trim());
+    if (hasModel && !isKnownCodexModel(requested) && !isKnownCodexModel(args.model)) {
       const name = codexModelBase(requested) || String(requested || "");
       return { response: errorResponse(HTTP_STATUS.NOT_FOUND, `Model not found: ${name}`) };
     }
