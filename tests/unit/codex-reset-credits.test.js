@@ -233,5 +233,37 @@ describe("Codex reset credits", () => {
       expect.any(String),
       expect.objectContaining({ strictProxy: false }),
     );
+    expect(mocks.updateProviderConnection).not.toHaveBeenCalled();
+  });
+
+  it("POST clears the local model locks after a successful reset", async () => {
+    mocks.getProviderConnectionById.mockResolvedValue({
+      id: "conn_1",
+      provider: "codex",
+      authType: "access_token",
+      accessToken: "token",
+      providerSpecificData: {},
+      testStatus: "unavailable",
+      errorCode: 429,
+      modelLock_gpt_6_2_sol: "2026-11-30T15:55:21.000Z",
+    });
+    mocks.consumeCodexRateLimitResetCredit.mockResolvedValue({
+      ok: true,
+      status: 200,
+      code: "reset",
+      windowsReset: 1,
+    });
+
+    const { POST } = await import("../../src/app/api/usage/[connectionId]/codex-reset-credits/route.js");
+    const response = await POST(new Request("http://localhost/api/usage/conn_1/codex-reset-credits", { method: "POST" }), {
+      params: Promise.resolve({ connectionId: "conn_1" }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ code: "reset", reset: true, windows_reset: 1 });
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith("conn_1", expect.objectContaining({
+      testStatus: "active",
+      modelLock_gpt_6_2_sol: null,
+    }));
   });
 });
