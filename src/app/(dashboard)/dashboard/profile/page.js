@@ -14,6 +14,7 @@ export default function ProfilePage() {
   const { theme, setTheme, isDark } = useTheme();
   const [locale, setLocale] = useState("en");
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setLocale(getPreferredLocale());
   }, []);
   const [langOpen, setLangOpen] = useState(false);
