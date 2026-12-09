@@ -27,7 +27,8 @@ export function buildErrorBody(statusCode, message) {
  * @param {string} message - Error message
  * @returns {Response} HTTP Response object
  */
-export function errorResponse(statusCode, message, extraHeaders = null, { replaceHeaders = false } = {}) {
+export function errorResponse(statusCode, message, extraHeaders = null, options = null) {
+  const { replaceHeaders = false } = options ?? {};
   const headers = replaceHeaders && extraHeaders
     ? extraHeaders
     : {
@@ -105,7 +106,7 @@ export function createErrorResult(statusCode, message, resetsAtMs, extraHeaders 
     status: statusCode,
     error: message,
     resetsAtMs,
-    response: errorResponse(statusCode, message, extraHeaders, options),
+    response: errorResponse(statusCode, message, extraHeaders, options ?? {}),
   };
 }
 
