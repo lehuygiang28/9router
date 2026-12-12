@@ -1,7 +1,9 @@
 // Stream handler with disconnect detection - shared for all providers
-import { STREAM_STALL_TIMEOUT_MS } from "../config/runtimeConfig.js";
+import { SSE_KEEPALIVE_INTERVAL_MS, STREAM_STALL_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { dbg, isDebugEnabled } from "./debugLog.js";
 import { formatServerLogTime } from "@/lib/time.js";
+
+export const SSE_KEEPALIVE_FRAME = new TextEncoder().encode(": keep-alive\n\n");
 
 // Get HH:MM:SS timestamp
 function getTimeString() {
@@ -100,10 +102,34 @@ export function createStreamController({ onDisconnect, onError, log, provider, m
  * @param {function} [onAbortTerminal] - Receives a human-readable abort
  * message and returns terminal SSE bytes to emit downstream.
  */
-export function createDisconnectAwareStream(transformStream, streamController, onAbortTerminal = null) {
+export function createDisconnectAwareStream(transformStream, streamController, onAbortTerminal = null, keepAliveMs = SSE_KEEPALIVE_INTERVAL_MS) {
   const reader = transformStream.readable.getReader();
   const writer = transformStream.writable.getWriter();
   let terminalEmitted = false;
+  let finished = false;
+  let keepAliveTimer = null;
+
+  const clearKeepAlive = () => {
+    if (keepAliveTimer !== null) clearTimeout(keepAliveTimer);
+    keepAliveTimer = null;
+  };
+
+  const armKeepAlive = (controller) => {
+    clearKeepAlive();
+    if (!(keepAliveMs > 0) || finished || !streamController.isConnected()) return;
+    keepAliveTimer = setTimeout(() => {
+      keepAliveTimer = null;
+      if (finished || !streamController.isConnected() || controller.desiredSize === null) return;
+      if (controller.desiredSize > 0) {
+        try {
+          controller.enqueue(SSE_KEEPALIVE_FRAME);
+        } catch {
+          return;
+        }
+      }
+      armKeepAlive(controller);
+    }, keepAliveMs);
+  };
 
   // Emit a synthesized terminal payload (e.g. Responses response.failed + [DONE]) once
   const emitTerminal = (controller) => {
@@ -116,8 +142,14 @@ export function createDisconnectAwareStream(transformStream, streamController, o
   };
 
   return new ReadableStream({
+    start(controller) {
+      armKeepAlive(controller);
+    },
+
     async pull(controller) {
       if (!streamController.isConnected()) {
+        finished = true;
+        clearKeepAlive();
         emitTerminal(controller);
         controller.close();
         return;
@@ -125,14 +157,21 @@ export function createDisconnectAwareStream(transformStream, streamController, o
 
       try {
         const { done, value } = await reader.read();
+        if (finished) return;
 
         if (done) {
+          finished = true;
+          clearKeepAlive();
           streamController.handleComplete();
           controller.close();
           return;
         }
         controller.enqueue(value);
+        armKeepAlive(controller);
       } catch (error) {
+        if (finished) return;
+        finished = true;
+        clearKeepAlive();
         const wasConnected = streamController.isConnected();
         // Controller already closed = downstream ended; not an upstream error, skip noisy log.
         const msg0 = error?.message || "";
@@ -170,9 +209,11 @@ export function createDisconnectAwareStream(transformStream, streamController, o
     },
 
     cancel(reason) {
+      finished = true;
+      clearKeepAlive();
       streamController.handleDisconnect(reason || "cancelled");
-      reader.cancel();
-      writer.abort();
+      reader.cancel().catch(() => {});
+      writer.abort().catch(() => {});
     }
   });
 }
@@ -193,7 +234,7 @@ export function createDisconnectAwareStream(transformStream, streamController, o
  * @param {TransformStream} transformStream - Transform stream for SSE
  * @param {object} streamController - Stream controller from createStreamController
  */
-export function pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal = null, stallTimeoutMs = STREAM_STALL_TIMEOUT_MS) {
+export function pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal = null, stallTimeoutMs = STREAM_STALL_TIMEOUT_MS, keepAliveMs = SSE_KEEPALIVE_INTERVAL_MS) {
   let stallTimer = null;
   let chunkCount = 0;
   let totalBytes = 0;
@@ -255,7 +296,7 @@ export function pipeWithDisconnect(providerResponse, transformStream, streamCont
   return createDisconnectAwareStream(
     { readable: transformedBody, writable: { getWriter: () => ({ abort: () => Promise.resolve() }) } },
     wrappedController,
-    onAbortTerminal ? () => onAbortTerminal(abortMessage) : null
+    onAbortTerminal ? () => onAbortTerminal(abortMessage) : null,
+    keepAliveMs
   );
 }
-

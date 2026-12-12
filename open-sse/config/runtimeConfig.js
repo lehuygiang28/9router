@@ -52,6 +52,14 @@ export const SEARXNG_URL = envUrl("SEARXNG_URL", "http://localhost:8888/search")
 // slow reasoning models aren't aborted mid-stream. Env: STREAM_STALL_TIMEOUT_MS.
 export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 360 * 1000);
 
+// Downstream SSE idle interval in milliseconds; defaults to 15000, and non-positive values disable it.
+function parseSseKeepAliveMs(raw) {
+  const ms = parseInt(raw, 10);
+  return Number.isFinite(ms) ? Math.max(0, ms) : 15000;
+}
+
+export const SSE_KEEPALIVE_INTERVAL_MS = parseSseKeepAliveMs(process.env.SSE_KEEPALIVE_INTERVAL_MS);
+
 // Time-to-first-token timeout (prompt prefill). Env: STREAM_FIRST_CHUNK_TIMEOUT_MS.
 export const STREAM_FIRST_CHUNK_TIMEOUT_MS = envMs("STREAM_FIRST_CHUNK_TIMEOUT_MS", 200 * 1000);
 
