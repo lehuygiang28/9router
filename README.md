@@ -1343,6 +1343,7 @@ docker pull decolua/9router:latest   # update to latest
 | `REQUIRE_API_KEY`                                    | `false`                                  | Enforce Bearer API key on `/v1/*` routes (recommended for internet-exposed deploys) |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY` | empty                                    | Optional outbound proxy for upstream provider calls                                 |
 | `SEARXNG_URL`                                        | `http://localhost:8888/search`           | Endpoint for the built-in unauthenticated SearXNG web-search provider               |
+| `CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS`                    | `240000`                                 | Maximum Codex SSE bootstrap hold in ms (minimum `1000`). Unset, empty, or invalid values use the default. Behind Cloudflare Free/Pro (125 s edge timeout), set about `100000`. |
 
 Notes:
 

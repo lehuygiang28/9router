@@ -359,3 +359,77 @@ describe("Codex stream release with a single eligible account", () => {
     expect(body.indexOf("invalid_value")).toBeGreaterThan(body.indexOf("response.created"));
   });
 });
+
+describe("Codex SSE bootstrap hold timeout configuration", () => {
+  const envKey = "CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS";
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it.each([
+    [undefined, 240000],
+    [null, 240000],
+    ["", 240000],
+    ["   ", 240000],
+    ["abc", 240000],
+    ["Infinity", 240000],
+    ["100000ms", 240000],
+    ["0", 240000],
+    ["-5", 240000],
+    ["1", 1000],
+    ["999", 1000],
+    ["100000", 100000],
+    [" 100000.7 ", 100000],
+    ["360000", 360000],
+  ])("parses %j as %i ms", async (raw, expected) => {
+    const { parseCodexSseBootstrapMaxWaitMs } = await import("../../open-sse/config/runtimeConfig.js");
+
+    expect(parseCodexSseBootstrapMaxWaitMs(raw)).toBe(expected);
+  });
+
+  it.each([
+    [undefined, 240000],
+    ["100000", 100000],
+  ])("loads a hold timeout of %j from the environment as %i ms", async (raw, expected) => {
+    vi.stubEnv(envKey, raw);
+    vi.resetModules();
+    const { CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS } = await import("../../open-sse/config/runtimeConfig.js");
+
+    expect(CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS).toBe(expected);
+  });
+
+  it.each([
+    [undefined, 150000, 503],
+    [undefined, 241000, 200],
+    ["100000", 120000, 200],
+    ["100000", 50000, 503],
+    ["abc", 150000, 503],
+    ["0", 150000, 503],
+    ["500", 800, 503],
+    ["500", 5000, 200],
+  ])("with timeout %j, returns %i ms overload as HTTP %i", async (raw, waitMs, status) => {
+    vi.stubEnv(envKey, raw);
+    vi.resetModules();
+    const { BaseExecutor } = await import("../../open-sse/executors/base.js");
+    const { CodexExecutor } = await import("../../open-sse/executors/codex.js");
+    vi.useFakeTimers({ toFake: ["Date"] });
+
+    const heartbeat = ": keep-alive\n\n";
+    const timeline = [[0, created], [0, inProgress]];
+    for (let offset = 5000; offset < waitMs; offset += 5000) {
+      timeline.push([offset, heartbeat]);
+    }
+    timeline.push([waitMs, heartbeat], [waitMs, overload]);
+    vi.spyOn(BaseExecutor.prototype, "execute")
+      .mockResolvedValueOnce({ response: timedSseResponse(timeline) });
+
+    const { response } = await new CodexExecutor().execute(ARGS);
+
+    expect(response.status).toBe(status);
+    if (status === 200) {
+      await expect(response.text()).resolves.toBe(timeline.map(([, chunk]) => chunk).join(""));
+    }
+  });
+});

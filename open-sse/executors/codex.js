@@ -9,7 +9,7 @@ import { normalizeResponsesInput } from "../translator/formats/responsesApi.js";
 import { fetchImageAsBase64 } from "../translator/concerns/image.js";
 import { getModelUpstreamId, getProviderModels } from "../config/providerModels.js";
 import { getThinkingLevels } from "../providers/thinkingLevels.js";
-import { DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/runtimeConfig.js";
+import { CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS, DEFAULT_RETRY_CONFIG, HTTP_STATUS, resolveRetryEntry } from "../config/runtimeConfig.js";
 import { dbg } from "../utils/debugLog.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { stripCodexUnsupportedPatterns } from "../utils/codexToolSchema.js";
@@ -42,10 +42,9 @@ const CODEX_SSE_BOOTSTRAP_MAX_EVENTS = 16;
 // While a request waits in Codex's queue it sends `: keep-alive` comments (about every 6s) and
 // `keepalive` data events. These heartbeats carry no output and do not count toward
 // CODEX_SSE_BOOTSTRAP_MAX_EVENTS: counting them released the stream after a ~79s wait, before the
-// overload arrived. The hold is bounded by time instead, kept below the 5-minute request timeout
-// some clients use. Past either limit the stream is released untouched.
+// overload arrived. CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS bounds the hold and defaults to below the
+// 5-minute request timeout some clients use. Past either limit the stream is released untouched.
 const CODEX_SSE_HEARTBEAT_EVENT_TYPES = new Set(["keepalive"]);
-const CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS = 4 * 60 * 1000;
 const CODEX_SSE_USER_OUTPUT_PATTERNS = [
   "event: response.output_text.delta",
   "event: response.function_call_arguments.delta",
