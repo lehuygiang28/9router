@@ -66,7 +66,7 @@ describe("non-streaming Responses idle timeout", () => {
     const stream = upstream();
     stream.send(created);
     const execute = vi.spyOn(BaseExecutor.prototype, "execute").mockResolvedValue({ response: stream.response });
-    const pending = new CodexExecutor().execute({ body: {}, stream: true, clientRequestedStreaming: false });
+    const pending = new CodexExecutor().execute({ body: { input: [{ role: "user", content: "hi" }] }, stream: true, clientRequestedStreaming: false });
 
     await vi.advanceTimersByTimeAsync(IDLE_MS);
     if (!stream.cancel.mock.calls.length) stream.close();

@@ -9,7 +9,7 @@ vi.mock("@/sse/services/auth.js", () => ({
   clearAccountError: vi.fn(),
 }));
 vi.mock("@/sse/services/model.js", () => ({
-  getComboModels: async () => null,
+  getComboRoute: async () => null,
   getModelInfo: async (id) => ({ provider: "openrouter", model: id.slice("openrouter/".length) }),
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({

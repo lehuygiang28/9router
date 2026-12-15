@@ -14,7 +14,7 @@ vi.mock("@/sse/services/auth.js", () => ({
   clearAccountError: vi.fn(),
 }));
 vi.mock("@/sse/services/model.js", () => ({
-  getComboModels: vi.fn(),
+  getComboRoute: vi.fn(),
   getModelInfo: async (id) => ({ provider: "xai", model: id.slice(4) }),
 }));
 vi.mock("@/sse/services/keyAccess.js", () => ({

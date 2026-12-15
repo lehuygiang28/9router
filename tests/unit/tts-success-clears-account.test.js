@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   isValidApiKey: vi.fn(),
   getSettings: vi.fn(),
   getModelInfo: vi.fn(),
-  getComboModels: vi.fn(),
+  getComboRoute: vi.fn(),
   getKeyAccessContext: vi.fn(),
   enforceKeyAccess: vi.fn(),
   handleTtsCore: vi.fn(),
@@ -29,7 +29,7 @@ vi.mock("@/lib/localDb", () => ({
 
 vi.mock("@/sse/services/model.js", () => ({
   getModelInfo: mocks.getModelInfo,
-  getComboModels: mocks.getComboModels,
+  getComboRoute: mocks.getComboRoute,
 }));
 
 vi.mock("@/sse/services/keyAccess.js", () => ({
@@ -66,7 +66,7 @@ describe("TTS account state", () => {
     vi.clearAllMocks();
     mocks.getSettings.mockResolvedValue({ requireApiKey: false });
     mocks.getModelInfo.mockResolvedValue({ provider: "fish-audio", model: "s2.1-pro-free" });
-    mocks.getComboModels.mockResolvedValue(null);
+    mocks.getComboRoute.mockResolvedValue(null);
     mocks.getKeyAccessContext.mockResolvedValue({});
     mocks.enforceKeyAccess.mockResolvedValue(null);
     mocks.getProviderCredentials.mockResolvedValue({

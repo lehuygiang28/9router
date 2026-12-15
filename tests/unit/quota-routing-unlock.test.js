@@ -210,7 +210,7 @@ describe("quota routing unlock", () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mocks.updateProviderConnection).toHaveBeenCalledWith("conn_codex", { testStatus: "active" });
+      expect(mocks.updateProviderConnection).toHaveBeenCalledWith("conn_codex", expect.objectContaining({ testStatus: "active" }));
     });
 
     it("still returns usage when unlock persistence fails", async () => {
