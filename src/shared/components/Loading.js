@@ -15,7 +15,7 @@ export function Spinner({ size = "md", className, label }) {
     <span className={cn("inline-flex items-center gap-2", className)}>
       <span
         className={cn(
-          "inline-block shrink-0 rounded-full border-solid border-current border-r-transparent animate-spin text-primary/80",
+          "inline-block shrink-0 rounded-full border-solid border-current border-r-transparent animate-spin text-brand-600",
           SPINNER_SIZES[size],
         )}
         role="status"
@@ -54,7 +54,7 @@ export function Skeleton({ className, ...props }) {
   return (
     <div
       className={cn(
-        "animate-pulse rounded-[10px] bg-surface-2",
+        "animate-pulse rounded-[10px] bg-black/5 dark:bg-white/10",
         className
       )}
       {...props}
@@ -65,7 +65,7 @@ export function Skeleton({ className, ...props }) {
 // Card skeleton
 export function CardSkeleton() {
   return (
-    <div className="p-6 rounded-[14px] border border-border-subtle bg-surface shadow-[var(--shadow-soft)]">
+    <div className="p-6 rounded-[18px] lg-surface">
       <div className="flex items-center justify-between mb-4">
         <Skeleton className="h-4 w-24" />
         <Skeleton className="size-10 rounded-[10px]" />

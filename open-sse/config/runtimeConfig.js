@@ -60,6 +60,19 @@ function parseSseKeepAliveMs(raw) {
 
 export const SSE_KEEPALIVE_INTERVAL_MS = parseSseKeepAliveMs(process.env.SSE_KEEPALIVE_INTERVAL_MS);
 
+// Codex SSE bootstrap hold in milliseconds; defaults to 240000 with a minimum of 1000.
+export function parseCodexSseBootstrapMaxWaitMs(raw) {
+  const trimmed = raw?.trim();
+  if (!trimmed) return 240000;
+  const ms = Number(trimmed);
+  return Number.isFinite(ms) && ms > 0 ? Math.max(1000, Math.floor(ms)) : 240000;
+}
+
+export const CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS = parseCodexSseBootstrapMaxWaitMs(process.env.CODEX_SSE_BOOTSTRAP_MAX_WAIT_MS);
+
+// Idle deadline for Responses SSE buffered into a non-streaming reply.
+export const RESPONSES_JSON_IDLE_TIMEOUT_MS = envMs("RESPONSES_JSON_IDLE_TIMEOUT_MS", 120 * 1000);
+
 // Time-to-first-token timeout (prompt prefill). Env: STREAM_FIRST_CHUNK_TIMEOUT_MS.
 export const STREAM_FIRST_CHUNK_TIMEOUT_MS = envMs("STREAM_FIRST_CHUNK_TIMEOUT_MS", 200 * 1000);
 
@@ -83,6 +96,9 @@ export const MINIMAX_CODE_RESPONSE_HEADERS_TIMEOUT_MS = envMs(
 export const DEFAULT_KEEPALIVE_TIMEOUT_MS = 4 * 1000;
 export const FRESH_RETRY_KEEPALIVE_TIMEOUT_MS = 1;
 export const FETCH_KEEPALIVE_TIMEOUT_MS = envMs("FETCH_KEEPALIVE_TIMEOUT_MS", DEFAULT_KEEPALIVE_TIMEOUT_MS);
+
+// Idle TTL for the Claude Code TLS transport pool (api.anthropic.com). Env: CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS.
+export const CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS = envMs("CLAUDE_TLS_POOL_IDLE_TIMEOUT_MS", 90 * 1000);
 
 export function resolveKeepAliveTimeouts() {
   const timeout = envMs("FETCH_KEEPALIVE_TIMEOUT_MS", DEFAULT_KEEPALIVE_TIMEOUT_MS);

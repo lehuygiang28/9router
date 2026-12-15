@@ -96,7 +96,7 @@ function RuleEditor({ title, hint, rows, setRows, blocked, builtinHeaders }) {
               onChange={(e) => setRow(i, "name", e.target.value)}
               placeholder="Header-Name"
               spellCheck={false}
-              className="w-40 rounded-md border border-border bg-background px-2 py-1.5 text-sm focus:border-primary focus:outline-none"
+              className="w-44 rounded-md border border-border bg-background px-2 py-1.5 text-sm focus:border-brand-500 focus:outline-none"
             />
             <select
               value={row.op}
@@ -113,7 +113,8 @@ function RuleEditor({ title, hint, rows, setRows, blocked, builtinHeaders }) {
               onChange={(e) => setRow(i, "value", e.target.value)}
               placeholder={row.op === "remove" ? "—" : "Value"}
               spellCheck={false}
-              className={`min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm focus:border-primary focus:outline-none disabled:opacity-40 ${
+              title={overridden ? "Overridden" : row.fromBuiltin ? "Registry default" : undefined}
+              className={`min-w-0 flex-1 rounded-md border bg-background px-2 py-1.5 text-sm focus:border-brand-500 focus:outline-none disabled:opacity-40 ${
                 overridden ? "border-amber-400/60" : "border-border"
               }`}
             />
@@ -494,7 +495,7 @@ export default function CustomConfigCard({ providerId, forceVisible = false }) {
                 type="button"
                 disabled={saving || loading}
                 onClick={save}
-                className="rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50"
+                className="rounded-full bg-[#e56a4a] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#c24a2f] disabled:opacity-50"
               >
                 {loading ? "Loading..." : saving ? "Saving..." : "Save"}
             </button>

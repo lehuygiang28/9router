@@ -9,7 +9,9 @@ import { createResponsesApiTransformStream } from "../transformer/responsesTrans
 import { convertResponsesStreamToJson } from "../transformer/streamToJsonConverter.js";
 import { SSE_HEADERS_CORS } from "../utils/sseConstants.js";
 import { inheritChatResponseHeaders } from "../utils/providerHeaderRules.js";
-import { errorResponse } from "../utils/error.js";
+import { HTTP_STATUS } from "../config/runtimeConfig.js";
+import { createErrorResult, errorResponse } from "../utils/error.js";
+import { ResponsesJsonIdleTimeoutError } from "../utils/responsesJsonIdleTimeout.js";
 
 /**
  * Handle /v1/responses request
@@ -76,6 +78,9 @@ export async function handleResponsesCore({ body, modelInfo, credentials, log, o
         })
       };
     } catch (error) {
+      if (error instanceof ResponsesJsonIdleTimeoutError) {
+        return createErrorResult(HTTP_STATUS.GATEWAY_TIMEOUT, error.message);
+      }
       console.error("[Responses API] Stream-to-JSON conversion failed:", error);
       return {
         success: false,
@@ -102,4 +107,3 @@ export async function handleResponsesCore({ body, modelInfo, credentials, log, o
   // Case 3: Non-SSE response (error or non-streaming from provider) - return as-is
   return result;
 }
-

@@ -9,6 +9,7 @@ import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { USAGE_APIKEY_PROVIDERS } from "@/shared/constants/providers";
 import { unlockConnectionIfQuotaRecovered } from "@/shared/services/quotaRoutingUnlock.js";
 import { isLeaseConnection } from "open-sse/services/minimaxCodeLease.js";
+import { releaseRateLimitFromUsage } from "@/sse/services/auth.js";
 
 // Detect auth-expired messages returned by usage providers instead of throwing
 const AUTH_EXPIRED_PATTERNS = ["expired", "authentication", "unauthorized", "401", "re-authorize"];
@@ -183,8 +184,13 @@ export async function GET(request, { params }) {
       }
     }
 
+    // A 429-limited account needs a fresh read (not the cached one) to prove its quota is back.
+    const isRateLimited = Number(connection.errorCode) === 429;
+    const readOptions = { force: force || isRateLimited };
+    const readStartedAt = Date.now();
+
     // Fetch usage from provider API
-    let usage = await getUsageForProvider(connection, proxyOptions, { force });
+    let usage = await getUsageForProvider(connection, proxyOptions, readOptions);
 
     // If provider returned an auth-expired message instead of throwing,
     // force-refresh token and retry once (OAuth only)
@@ -192,14 +198,22 @@ export async function GET(request, { params }) {
       try {
         const retryResult = await refreshAndUpdateCredentials(connection, true, proxyOptions);
         connection = retryResult.connection;
-        usage = await getUsageForProvider(connection, proxyOptions, { force });
+        usage = await getUsageForProvider(connection, proxyOptions, readOptions);
       } catch (retryError) {
         console.warn(`[Usage] ${connection.provider}: force refresh failed: ${retryError.message}`);
       }
     }
 
-    // Best-effort side effect: quota refresh may reactivate connections when upstream headroom returns.
-    await unlockConnectionIfQuotaRecovered(connection, usage);
+    if (isRateLimited) {
+      try {
+        await releaseRateLimitFromUsage(connection.id, usage, readStartedAt);
+      } catch (error) {
+        console.warn(`[Usage] ${connection.provider}: failed to release 429 lock: ${error.message}`);
+      }
+    } else {
+      // Preserve recovery for other quota-related routing locks.
+      await unlockConnectionIfQuotaRecovered(connection, usage);
+    }
 
     return Response.json(usage);
   } catch (error) {

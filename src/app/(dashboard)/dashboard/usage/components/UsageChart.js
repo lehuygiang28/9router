@@ -89,14 +89,16 @@ export default function UsageChart({ period = "7d", customRange = null, statsRef
   return (
     <Card className={cn("relative flex min-w-0 flex-col gap-3 p-3 sm:p-4", chartBusy && data.length && "opacity-80")}>
       <div
-        className="grid w-full items-center gap-1 rounded-lg border border-border bg-bg-subtle p-1 sm:w-auto sm:self-start"
+        className="grid w-full items-center gap-1 rounded-full lg-inset p-1 sm:w-auto sm:self-start"
         style={{ gridTemplateColumns: `repeat(${VIEW_MODES.length}, minmax(0, 1fr))` }}
       >
         {VIEW_MODES.map((m) => (
           <button
             key={m.value}
+            type="button"
+            aria-pressed={viewMode === m.value}
             onClick={() => setViewMode(m.value)}
-            className={`px-3 py-1 rounded-md text-sm font-medium transition-colors ${viewMode === m.value ? "bg-primary text-white shadow-sm" : "text-text-muted hover:text-text hover:bg-bg-hover"}`}
+            className={`px-3 py-1 rounded-full text-sm font-medium transition-colors ${viewMode === m.value ? "bg-[#e56a4a] text-white shadow-sm" : "text-text-muted hover:text-text-main hover:bg-surface-2"}`}
           >
             {m.label}
           </button>
@@ -126,7 +128,7 @@ export default function UsageChart({ period = "7d", customRange = null, statsRef
                 <stop offset="95%" stopColor="#f59e0b" stopOpacity={0} />
               </linearGradient>
             </defs>
-            <CartesianGrid strokeDasharray="3 3" strokeOpacity={0.1} />
+            <CartesianGrid stroke="var(--color-border)" strokeDasharray="3 3" strokeOpacity={0.6} />
             <XAxis
               dataKey="label"
               tick={{ fontSize: 10, fill: "currentColor", fillOpacity: 0.5 }}
@@ -143,10 +145,12 @@ export default function UsageChart({ period = "7d", customRange = null, statsRef
             />
             <Tooltip
               contentStyle={{
-                backgroundColor: "var(--color-bg)",
+                backgroundColor: "var(--color-surface)",
                 border: "1px solid var(--color-border)",
-                borderRadius: "8px",
+                borderRadius: "12px",
+                boxShadow: "var(--lg-shadow)",
                 fontSize: "12px",
+                color: "var(--color-text-main)",
               }}
               formatter={(value) => [cfg.formatter(value), cfg.label]}
             />
@@ -158,6 +162,7 @@ export default function UsageChart({ period = "7d", customRange = null, statsRef
               fill={`url(#${cfg.gradId})`}
               dot={false}
               activeDot={{ r: 4 }}
+              isAnimationActive={false}
             />
           </AreaChart>
         </ResponsiveContainer>
