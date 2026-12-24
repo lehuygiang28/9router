@@ -146,6 +146,7 @@ describe("UsageTable column widths and collapsed label wrapping", () => {
     expect(html).toContain(`title="${longKey}"`);
     const labelSpanMatch = html.match(/<span[^>]*title="[^"]*"[^>]*>/);
     expect(labelSpanMatch).toBeTruthy();
+    expect(labelSpanMatch[0]).toContain("whitespace-normal");
     expect(labelSpanMatch[0]).not.toMatch(/\btruncate\b/);
   });
 

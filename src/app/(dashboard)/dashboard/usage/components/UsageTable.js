@@ -251,7 +251,7 @@ export default function UsageTable({
                 >
                   <td
                     colSpan={summaryLabelColSpan > 1 ? summaryLabelColSpan : undefined}
-                    className="px-3 py-2.5 whitespace-normal"
+                    className="px-3 py-2.5 !whitespace-normal"
                   >
                     <div className="flex items-center gap-2">
                       <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
@@ -261,7 +261,7 @@ export default function UsageTable({
                       </span>
                       <span
                         title={group.groupKey}
-                        className={`min-w-0 flex-1 break-words line-clamp-2 font-medium leading-snug transition-colors ${group.summary.pending > 0 ? "text-primary" : ""}`}
+                        className={`min-w-0 flex-1 whitespace-normal break-words line-clamp-2 font-medium leading-snug transition-colors ${group.summary.pending > 0 ? "text-primary" : ""}`}
                       >
                         {group.groupKey}
                       </span>
