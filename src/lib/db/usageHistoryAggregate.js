@@ -186,6 +186,47 @@ export async function aggregateUsageStatsSince(db, cutoffIso, ctx, endExclusiveI
     };
   }
 
+  stats.byCombo ||= {};
+  const byCombo = await db.all(
+    `SELECT CASE WHEN combo IS NULL OR combo = '' THEN '__direct__' ELSE combo END AS combo_bucket, provider, model,
+            COUNT(*) AS requests,
+            SUM(COALESCE(promptTokens, 0)) AS promptTokens,
+            SUM(COALESCE(completionTokens, 0)) AS completionTokens,
+            SUM(${CACHED_TOKENS_SUM}) AS cachedTokens,
+            SUM(COALESCE(cost, 0)) AS cost,
+            MAX(timestamp) AS timestamp
+     FROM usageHistory WHERE ${tsWhere}
+     GROUP BY CASE WHEN combo IS NULL OR combo = '' THEN '__direct__' ELSE combo END, provider, model`,
+    params,
+  );
+  for (const r of byCombo) {
+    const bucket = r.combo_bucket || "__direct__";
+    const comboVal = bucket === "__direct__" ? null : bucket;
+    const providerDisplayName = providerNodeNameMap[r.provider] || r.provider;
+    const comboKey = `${bucket}|${r.model}|${r.provider || "unknown"}`;
+    if (!stats.byCombo[comboKey]) {
+      stats.byCombo[comboKey] = {
+        requests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+        cost: 0,
+        combo: comboVal,
+        comboName: comboVal || "Direct / No Combo",
+        rawModel: r.model,
+        provider: providerDisplayName,
+        lastUsed: normalizeTimestampForApi(r.timestamp),
+      };
+    }
+    const cbe = stats.byCombo[comboKey];
+    cbe.requests += num(r.requests);
+    cbe.promptTokens += num(r.promptTokens);
+    cbe.completionTokens += num(r.completionTokens);
+    cbe.cachedTokens += num(r.cachedTokens);
+    cbe.cost += num(r.cost);
+    if (isNewerTimestamp(r.timestamp, cbe.lastUsed)) cbe.lastUsed = normalizeTimestampForApi(r.timestamp);
+  }
+
   const localRows = await db.all(
     `SELECT provider, model,
             COUNT(*) AS requests,

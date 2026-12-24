@@ -111,6 +111,11 @@ export async function handleChat(request, clientRawRequest = null) {
   const comboRoute = await getComboRoute(modelStr);
   const comboModels = comboRoute?.models;
   if (comboModels) {
+    // Record outermost combo name for usage attribution (never overwrite on nested combos;
+    // fusion panel/judge calls inherit via clientRawRequest spread).
+    if (clientRawRequest && !clientRawRequest.combo) {
+      clientRawRequest.combo = modelStr;
+    }
     // Check for combo-specific strategy first, fallback to global
     const comboStrategies = settings.comboStrategies || {};
     const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;

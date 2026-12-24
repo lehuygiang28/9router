@@ -101,4 +101,55 @@ describe("Schema migrations", () => {
     const idx = (await db2.all(`PRAGMA index_list(providerNodes)`)).map(i => i.name);
     expect(idx).toContain("idx_pn_type");
   });
+
+  it("existing v3 DB upgrades cleanly to v4 adding nullable usageHistory.combo", async () => {
+    const { getAdapter } = await import("@/lib/db/driver.js");
+    const db = await getAdapter();
+
+    // Simulate a pre-v4 SQLite database without the combo column
+    await db.exec(`DROP TABLE IF EXISTS usageHistory`);
+    await db.exec(`
+      CREATE TABLE usageHistory (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        timestamp TEXT NOT NULL,
+        provider TEXT,
+        model TEXT,
+        connectionId TEXT,
+        apiKey TEXT,
+        endpoint TEXT,
+        promptTokens INTEGER DEFAULT 0,
+        completionTokens INTEGER DEFAULT 0,
+        cost REAL DEFAULT 0,
+        status TEXT,
+        tokens TEXT,
+        meta TEXT
+      )
+    `);
+    await db.run(
+      `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta)
+       VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ["2026-12-20T00:00:00.000Z", "openai", "gpt-4o", "c1", "sk-legacy", "/v1/chat/completions", 11, 7, 0.01, "ok", "{}", "{}"],
+    );
+    await db.run(`INSERT INTO _meta(key, value) VALUES('backupSchemaVersion', '3') ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
+    db.close?.();
+
+    // Reboot: auto-sync migrates v3 → v4
+    delete global._dbAdapter;
+    vi.resetModules();
+    const { getAdapter: getAdapter2 } = await import("@/lib/db/driver.js");
+    const { SCHEMA_VERSION } = await import("@/lib/db/schema.js");
+    const db2 = await getAdapter2();
+
+    expect(SCHEMA_VERSION).toBe(4);
+    const cols = (await db2.all(`PRAGMA table_info(usageHistory)`)).map((c) => c.name);
+    expect(cols).toContain("combo");
+
+    const verRow = await db2.get(`SELECT value FROM _meta WHERE key = 'backupSchemaVersion'`);
+    expect(parseInt(verRow.value, 10)).toBe(4);
+
+    const legacyRows = await db2.all(`SELECT model, combo FROM usageHistory`);
+    expect(legacyRows).toHaveLength(1);
+    expect(legacyRows[0].model).toBe("gpt-4o");
+    expect(legacyRows[0].combo).toBeNull();
+  });
 });

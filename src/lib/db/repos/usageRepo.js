@@ -22,6 +22,13 @@ import {
   viewerPeriodStartMs,
 } from "@/lib/time.js";
 
+const DIRECT_COMBO_KEY = "__direct__";
+const DIRECT_COMBO_LABEL = "Direct / No Combo";
+
+function normalizeCombo(combo) {
+  return typeof combo === "string" && combo.trim() ? combo : null;
+}
+
 function maskApiKey(key) {
   if (!key || typeof key !== "string") return null;
   const trimmed = key.trim();
@@ -104,6 +111,7 @@ function aggregateEntryToDay(day, entry) {
   day.byAccount ||= {};
   day.byApiKey ||= {};
   day.byEndpoint ||= {};
+  day.byCombo ||= {};
 
   if (entry.provider) addToCounter(day.byProvider, entry.provider, vals);
 
@@ -121,6 +129,10 @@ function aggregateEntryToDay(day, entry) {
   const endpoint = entry.endpoint || "Unknown";
   const epKey = `${endpoint}|${entry.model}|${entry.provider || "unknown"}`;
   addToCounter(day.byEndpoint, epKey, { ...vals, meta: { endpoint, rawModel: entry.model, provider: entry.provider } });
+
+  const comboVal = normalizeCombo(entry.combo);
+  const comboKey = `${comboVal || DIRECT_COMBO_KEY}|${entry.model}|${entry.provider || "unknown"}`;
+  addToCounter(day.byCombo, comboKey, { ...vals, meta: { combo: comboVal, rawModel: entry.model, provider: entry.provider } });
 }
 
 function pushToRing(entry) {
@@ -283,7 +295,7 @@ export async function saveRequestUsage(entry) {
     // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
     await db.transaction(async () => {
       const existing = await db.get(
-        `SELECT id, endpoint FROM usageHistory
+        `SELECT id, endpoint, combo FROM usageHistory
          WHERE timestamp = ?
            AND COALESCE(provider, '') = COALESCE(?, '')
            AND COALESCE(model, '') = COALESCE(?, '')
@@ -299,19 +311,23 @@ export async function saveRequestUsage(entry) {
         ]
       );
 
+      const comboVal = normalizeCombo(entry.combo);
       if (existing) {
-        if (!existing.endpoint && entry.endpoint) {
-          await db.run(`UPDATE usageHistory SET endpoint = ? WHERE id = ?`, [entry.endpoint, existing.id]);
+        if ((!existing.endpoint && entry.endpoint) || (!existing.combo && comboVal)) {
+          await db.run(
+            `UPDATE usageHistory SET endpoint = COALESCE(endpoint, ?), combo = COALESCE(combo, ?) WHERE id = ?`,
+            [entry.endpoint || null, comboVal, existing.id],
+          );
           usageReadCacheDirty = true;
         }
         return;
       }
 
       await db.run(
-        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, combo, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           entry.timestamp, entry.provider || null, entry.model || null,
-          entry.connectionId || null, entry.apiKey || null, entry.endpoint || null,
+          entry.connectionId || null, entry.apiKey || null, entry.endpoint || null, comboVal,
           promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
           stringifyJson(tokens), stringifyJson({}),
         ]
@@ -321,7 +337,7 @@ export async function saveRequestUsage(entry) {
       const row = await db.get(`SELECT data FROM usageDaily WHERE dateKey = ?`, [dateKey]);
       const day = row ? parseJson(row.data, {}) : {
         requests: 0, promptTokens: 0, completionTokens: 0, cost: 0,
-        byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
+        byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {}, byCombo: {},
       };
       aggregateEntryToDay(day, entry);
       await db.run(`INSERT INTO usageDaily(dateKey, data) VALUES(?, ?) ON CONFLICT(dateKey) DO UPDATE SET data = excluded.data`, [dateKey, stringifyJson(day)]);
@@ -451,6 +467,19 @@ async function overlayLastUsedFromHistory(db, stats, connectionMap, overlayCutof
       stats.byEndpoint[endpointKey].lastUsed = e.timestamp;
     }
   }
+
+  const comboRows = await db.all(
+    `SELECT CASE WHEN combo IS NULL OR combo = '' THEN '__direct__' ELSE combo END AS combo_bucket, provider, model, MAX(timestamp) AS timestamp
+     FROM usageHistory WHERE timestamp >= ?
+     GROUP BY CASE WHEN combo IS NULL OR combo = '' THEN '__direct__' ELSE combo END, provider, model`,
+    params,
+  );
+  for (const e of comboRows) {
+    const comboKey = `${e.combo_bucket || DIRECT_COMBO_KEY}|${e.model}|${e.provider || "unknown"}`;
+    if (stats.byCombo[comboKey] && isNewerTimestamp(e.timestamp, stats.byCombo[comboKey].lastUsed)) {
+      stats.byCombo[comboKey].lastUsed = e.timestamp;
+    }
+  }
 }
 
 async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE, customRange = null) {
@@ -508,7 +537,7 @@ async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE,
   const stats = {
     totalRequests: 0,
     totalPromptTokens: 0, totalCompletionTokens: 0, totalCachedTokens: 0, totalCost: 0,
-    byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {},
+    byProvider: {}, byModel: {}, byAccount: {}, byApiKey: {}, byEndpoint: {}, byCombo: {},
     last10Minutes: [],
     pending: pendingRequests,
     activeRequests: [],
@@ -651,6 +680,53 @@ async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE,
         stats.byEndpoint[epKey].cost += ep.cost || 0;
         if (dateKey > (stats.byEndpoint[epKey].lastUsed || "")) stats.byEndpoint[epKey].lastUsed = dateKey;
       }
+
+      const dayByComboEntries = Object.entries(day.byCombo || {});
+      if (dayByComboEntries.length > 0) {
+        for (const [rawComboKey, cb] of dayByComboEntries) {
+          const comboVal = normalizeCombo(cb.combo);
+          const rawModel = cb.rawModel || "";
+          const provider = cb.provider || "";
+          const providerDisplayName = providerNodeNameMap[provider] || provider;
+          const comboKey = comboVal
+            ? rawComboKey
+            : `${DIRECT_COMBO_KEY}|${rawModel}|${provider || "unknown"}`;
+          if (!stats.byCombo[comboKey]) {
+            stats.byCombo[comboKey] = {
+              requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0,
+              combo: comboVal, comboName: comboVal || DIRECT_COMBO_LABEL,
+              rawModel, provider: providerDisplayName, lastUsed: dateKey,
+            };
+          }
+          stats.byCombo[comboKey].requests += cb.requests || 0;
+          stats.byCombo[comboKey].promptTokens += cb.promptTokens || 0;
+          stats.byCombo[comboKey].completionTokens += cb.completionTokens || 0;
+          stats.byCombo[comboKey].cachedTokens += cb.cachedTokens || 0;
+          stats.byCombo[comboKey].cost += cb.cost || 0;
+          if (dateKey > (stats.byCombo[comboKey].lastUsed || "")) stats.byCombo[comboKey].lastUsed = dateKey;
+        }
+      } else {
+        // Legacy pre-migration usageDaily rows have no byCombo rollup: attribute under Direct / No Combo.
+        for (const [mk, m] of Object.entries(day.byModel || {})) {
+          const rawModel = m.rawModel || mk.split("|")[0];
+          const provider = m.provider || mk.split("|")[1] || "";
+          const providerDisplayName = providerNodeNameMap[provider] || provider;
+          const comboKey = `${DIRECT_COMBO_KEY}|${rawModel}|${provider || "unknown"}`;
+          if (!stats.byCombo[comboKey]) {
+            stats.byCombo[comboKey] = {
+              requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0,
+              combo: null, comboName: DIRECT_COMBO_LABEL,
+              rawModel, provider: providerDisplayName, lastUsed: dateKey,
+            };
+          }
+          stats.byCombo[comboKey].requests += m.requests || 0;
+          stats.byCombo[comboKey].promptTokens += m.promptTokens || 0;
+          stats.byCombo[comboKey].completionTokens += m.completionTokens || 0;
+          stats.byCombo[comboKey].cachedTokens += m.cachedTokens || 0;
+          stats.byCombo[comboKey].cost += m.cost || 0;
+          if (dateKey > (stats.byCombo[comboKey].lastUsed || "")) stats.byCombo[comboKey].lastUsed = dateKey;
+        }
+      }
     }
 
     // Refine lastUsed from raw history for the last 2 days only (perf). Older activity keeps
@@ -687,7 +763,7 @@ async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE,
     }
     if (!PERIOD_DAYS[period] && period !== "custom") {
     const filtered = await db.all(
-      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, promptTokens, completionTokens, cost, tokens FROM usageHistory WHERE timestamp >= ?`,
+      `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, combo, promptTokens, completionTokens, cost, tokens FROM usageHistory WHERE timestamp >= ?`,
       [cutoff]
     );
 
@@ -767,6 +843,19 @@ async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE,
       const epe = stats.byEndpoint[epKey];
       epe.requests++; epe.promptTokens += promptTokens; epe.completionTokens += completionTokens; epe.cachedTokens += cachedTokens; epe.cost += entryCost;
       if (isNewerTimestamp(r.timestamp, epe.lastUsed)) epe.lastUsed = normalizeTimestampForApi(r.timestamp);
+
+      const comboVal = normalizeCombo(r.combo);
+      const comboKey = `${comboVal || DIRECT_COMBO_KEY}|${r.model}|${r.provider || "unknown"}`;
+      if (!stats.byCombo[comboKey]) {
+        stats.byCombo[comboKey] = {
+          requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0,
+          combo: comboVal, comboName: comboVal || DIRECT_COMBO_LABEL,
+          rawModel: r.model, provider: providerDisplayName, lastUsed: r.timestamp,
+        };
+      }
+      const cbe = stats.byCombo[comboKey];
+      cbe.requests++; cbe.promptTokens += promptTokens; cbe.completionTokens += completionTokens; cbe.cachedTokens += cachedTokens; cbe.cost += entryCost;
+      if (isNewerTimestamp(r.timestamp, cbe.lastUsed)) cbe.lastUsed = normalizeTimestampForApi(r.timestamp);
     }
     }
   }
