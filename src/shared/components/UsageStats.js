@@ -126,11 +126,12 @@ function sortData(dataMap, pendingMap = {}, sortBy, sortOrder) {
     });
 }
 
-function getGroupKey(item, keyField) {
+export function getGroupKey(item, keyField) {
   switch (keyField) {
     case "rawModel": return item.rawModel || "Unknown Model";
     case "accountName": return item.accountName || `Account ${item.connectionId?.slice(0, 8)}...` || "Unknown Account";
     case "keyName": return item.apiKeyMasked ? `${item.keyName} (${item.apiKeyMasked})` : item.keyName || "Unknown Key";
+    case "comboName": return item.comboName || item.combo || "Direct / No Combo";
     case "endpoint": return item.endpoint || "Unknown Endpoint";
     default: return item[keyField] || "Unknown";
   }
@@ -182,9 +183,17 @@ const ACCOUNT_COLUMNS = [
   { field: "lastUsed", label: "Last", align: "right" },
 ];
 
-const API_KEY_COLUMNS = [
-  { field: "keyName", label: "API Key Name" },
-  { field: "rawModel", label: "Model" },
+export const API_KEY_COLUMNS = [
+  { field: "keyName", label: "API Key Name", weight: 1.6 },
+  { field: "rawModel", label: "Model", weight: 1 },
+  { field: "provider", label: "Provider" },
+  { field: "requests", label: "Requests", align: "right" },
+  { field: "lastUsed", label: "Last", align: "right" },
+];
+
+export const COMBO_COLUMNS = [
+  { field: "comboName", label: "Combo", weight: 1.4 },
+  { field: "rawModel", label: "Model", weight: 1 },
   { field: "provider", label: "Provider" },
   { field: "requests", label: "Requests", align: "right" },
   { field: "lastUsed", label: "Last", align: "right" },
@@ -198,10 +207,11 @@ const ENDPOINT_COLUMNS = [
   { field: "lastUsed", label: "Last", align: "right" },
 ];
 
-const TABLE_OPTIONS = [
+export const TABLE_OPTIONS = [
   { value: "model", label: "Usage by Model" },
   { value: "account", label: "Usage by Account" },
   { value: "apiKey", label: "Usage by API Key" },
+  { value: "combo", label: "Usage by Combo" },
   { value: "endpoint", label: "Usage by Endpoint" },
 ];
 
@@ -415,11 +425,10 @@ export default function UsageStats({
           columns: ACCOUNT_COLUMNS,
           groupedData: groupDataByKey(sortData(stats.byAccount, pendingMap, sortBy, sortOrder), "accountName"),
           storageKey: "usage-stats:expanded-accounts",
+          summaryLabelColSpan: 3,
           emptyMessage: "No account-specific usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-3 py-2.5 text-text-muted">—</td>
-              <td className="px-3 py-2.5 text-text-muted">—</td>
               <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
               <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
@@ -440,11 +449,10 @@ export default function UsageStats({
           columns: API_KEY_COLUMNS,
           groupedData: groupDataByKey(sortData(stats.byApiKey, {}, sortBy, sortOrder), "keyName"),
           storageKey: "usage-stats:expanded-apikeys",
+          summaryLabelColSpan: 3,
           emptyMessage: "No API key usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-3 py-2.5 text-text-muted">—</td>
-              <td className="px-3 py-2.5 text-text-muted">—</td>
               <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
               <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
@@ -460,17 +468,40 @@ export default function UsageStats({
           ),
         };
       }
+      case "combo": {
+        return {
+          columns: COMBO_COLUMNS,
+          groupedData: groupDataByKey(sortData(stats.byCombo, {}, sortBy, sortOrder), "comboName"),
+          storageKey: "usage-stats:expanded-combos",
+          summaryLabelColSpan: 3,
+          emptyMessage: "No combo usage recorded yet.",
+          renderSummaryCells: (group) => (
+            <>
+              <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
+            </>
+          ),
+          renderDetailCells: (item) => (
+            <>
+              <td title={item.comboName || item.combo || "Direct / No Combo"} className="px-3 py-2.5 font-medium">{item.comboName || item.combo || "Direct / No Combo"}</td>
+              <td title={item.rawModel} className="px-3 py-2.5">{item.rawModel}</td>
+              <td className="px-3 py-2.5"><Badge variant="neutral" size="sm">{item.provider}</Badge></td>
+              <td className="px-3 py-2.5 text-right">{fmt(item.requests)}</td>
+              <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(item.lastUsed)}</td>
+            </>
+          ),
+        };
+      }
       case "endpoint":
       default: {
         return {
           columns: ENDPOINT_COLUMNS,
           groupedData: groupDataByKey(sortData(stats.byEndpoint, {}, sortBy, sortOrder), "endpoint"),
           storageKey: "usage-stats:expanded-endpoints",
+          summaryLabelColSpan: 3,
           emptyMessage: "No endpoint usage recorded yet.",
           renderSummaryCells: (group) => (
             <>
-              <td className="px-3 py-2.5 text-text-muted">—</td>
-              <td className="px-3 py-2.5 text-text-muted">—</td>
               <td className="px-3 py-2.5 text-right">{fmt(group.summary.requests)}</td>
               <td className="px-3 py-2.5 text-right text-text-muted whitespace-nowrap">{fmtTime(group.summary.lastUsed)}</td>
             </>
@@ -632,6 +663,7 @@ export default function UsageStats({
               storageKey={activeTableConfig.storageKey}
               renderSummaryCells={activeTableConfig.renderSummaryCells}
               renderDetailCells={activeTableConfig.renderDetailCells}
+              summaryLabelColSpan={activeTableConfig.summaryLabelColSpan}
               emptyMessage={activeTableConfig.emptyMessage}
             />
           )}

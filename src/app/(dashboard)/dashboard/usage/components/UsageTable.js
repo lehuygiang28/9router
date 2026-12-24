@@ -35,6 +35,19 @@ const CELL = "px-3 py-2.5";
 const FIXED_COL_WIDTHS = { provider: 12, requests: 9, lastUsed: 10 };
 const VALUE_COL_WIDTH = 10;
 
+export function computeColWidths(columns, valueColCount = 4) {
+  const fixedTotal = columns.reduce((sum, col) => sum + (FIXED_COL_WIDTHS[col.field] ?? 0), 0);
+  const flexible = columns.filter((col) => FIXED_COL_WIDTHS[col.field] === undefined);
+  const totalWeight = flexible.reduce((sum, col) => sum + (col.weight ?? 1), 0);
+  const remaining = Math.max(0, 100 - fixedTotal - VALUE_COL_WIDTH * valueColCount);
+  return [
+    ...columns.map((col) =>
+      FIXED_COL_WIDTHS[col.field] ?? (totalWeight > 0 ? (remaining * (col.weight ?? 1)) / totalWeight : 0),
+    ),
+    ...Array.from({ length: valueColCount }, () => VALUE_COL_WIDTH),
+  ];
+}
+
 /**
  * Render 3 token or cost cells based on viewMode
  */
@@ -113,6 +126,7 @@ export default function UsageTable({
   storageKey,
   renderDetailCells,
   renderSummaryCells,
+  summaryLabelColSpan = 1,
   emptyMessage,
 }) {
   const [expanded, setExpanded] = useState(new Set());
@@ -164,15 +178,10 @@ export default function UsageTable({
   const totalColSpan = columns.length + valueColumns.length;
 
   // Percentage widths keep the table inside its frame at any viewport width.
-  const colWidths = useMemo(() => {
-    const fixedTotal = columns.reduce((sum, col) => sum + (FIXED_COL_WIDTHS[col.field] ?? 0), 0);
-    const flexible = columns.filter((col) => FIXED_COL_WIDTHS[col.field] === undefined);
-    const share = flexible.length ? (100 - fixedTotal - VALUE_COL_WIDTH * valueColumns.length) / flexible.length : 0;
-    return [
-      ...columns.map((col) => FIXED_COL_WIDTHS[col.field] ?? share),
-      ...valueColumns.map(() => VALUE_COL_WIDTH),
-    ];
-  }, [columns, valueColumns]);
+  const colWidths = useMemo(
+    () => computeColWidths(columns, valueColumns.length),
+    [columns, valueColumns.length],
+  );
 
   return (
     <Card className="overflow-hidden">
@@ -240,7 +249,10 @@ export default function UsageTable({
                     }
                   }}
                 >
-                  <td className="px-3 py-2.5">
+                  <td
+                    colSpan={summaryLabelColSpan > 1 ? summaryLabelColSpan : undefined}
+                    className="px-3 py-2.5 !whitespace-normal"
+                  >
                     <div className="flex items-center gap-2">
                       <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full lg-inset transition-transform ${expanded.has(group.groupKey) ? "rotate-90" : ""}`}>
                         <span className="material-symbols-outlined text-[15px] leading-none text-text-muted">
@@ -249,7 +261,7 @@ export default function UsageTable({
                       </span>
                       <span
                         title={group.groupKey}
-                        className={`min-w-0 truncate font-medium transition-colors ${group.summary.pending > 0 ? "text-primary" : ""}`}
+                        className={`min-w-0 flex-1 whitespace-normal break-words line-clamp-2 font-medium leading-snug transition-colors ${group.summary.pending > 0 ? "text-primary" : ""}`}
                       >
                         {group.groupKey}
                       </span>
@@ -290,6 +302,7 @@ UsageTable.propTypes = {
     field: PropTypes.string.isRequired,
     label: PropTypes.string.isRequired,
     align: PropTypes.string,
+    weight: PropTypes.number,
   })).isRequired,
   groupedData: PropTypes.array.isRequired,
   tableType: PropTypes.string.isRequired,
@@ -300,6 +313,7 @@ UsageTable.propTypes = {
   storageKey: PropTypes.string.isRequired,
   renderDetailCells: PropTypes.func.isRequired,
   renderSummaryCells: PropTypes.func.isRequired,
+  summaryLabelColSpan: PropTypes.number,
   emptyMessage: PropTypes.string.isRequired,
 };
 
