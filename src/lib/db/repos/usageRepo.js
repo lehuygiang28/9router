@@ -76,6 +76,36 @@ function mapRecentRequestFields(e, { includeCached = false } = {}) {
   return row;
 }
 
+function usageHistoryServiceTierFields(meta) {
+  const serviceTier = serviceTierFromMeta(meta);
+  return serviceTier ? { serviceTier } : {};
+}
+
+function patchRingServiceTier(entry, tier) {
+  if (!tier) return;
+  const tokens = entry.tokens || {};
+  const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
+  const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+  for (const ringEntry of recentRing.items) {
+    const rt = ringEntry.tokens || {};
+    const ringPrompt = rt.prompt_tokens || rt.input_tokens || 0;
+    const ringCompletion = rt.completion_tokens || rt.output_tokens || 0;
+    if (
+      normalizeTimestampForApi(ringEntry.timestamp) === normalizeTimestampForApi(entry.timestamp)
+      && (ringEntry.provider || "") === (entry.provider || "")
+      && (ringEntry.model || "") === (entry.model || "")
+      && (ringEntry.connectionId || "") === (entry.connectionId || "")
+      && (ringEntry.apiKey || "") === (entry.apiKey || "")
+      && ringPrompt === promptTokens
+      && ringCompletion === completionTokens
+    ) {
+      ringEntry.serviceTier = tier;
+      ringEntry.meta = { ...parseJson(ringEntry.meta, {}), serviceTier: tier };
+      break;
+    }
+  }
+}
+
 const PENDING_TIMEOUT_MS = 60 * 1000;
 const RING_CAP = 50;
 const CONN_CACHE_TTL_MS = 30 * 1000;
@@ -367,6 +397,7 @@ export async function saveRequestUsage(entry) {
             [stringifyJson(mergedMeta), existing.id],
           );
           usageReadCacheDirty = true;
+          patchRingServiceTier(entry, incomingTier);
         }
         return;
       }
@@ -435,15 +466,12 @@ export async function getUsageHistory(filter = {}) {
     params,
   );
 
-  return rows.map((r) => {
-    const serviceTier = serviceTierFromMeta(r.meta);
-    return {
-      timestamp: normalizeTimestampForApi(r.timestamp), provider: r.provider, model: r.model,
-      connectionId: r.connectionId, apiKeyMasked: maskApiKey(r.apiKey), endpoint: r.endpoint,
-      cost: r.cost, status: r.status, tokens: parseJson(r.tokens, {}),
-      ...(serviceTier ? { serviceTier } : {}),
-    };
-  });
+  return rows.map((r) => ({
+    timestamp: normalizeTimestampForApi(r.timestamp), provider: r.provider, model: r.model,
+    connectionId: r.connectionId, apiKeyMasked: maskApiKey(r.apiKey), endpoint: r.endpoint,
+    cost: r.cost, status: r.status, tokens: parseJson(r.tokens, {}),
+    ...usageHistoryServiceTierFields(r.meta),
+  }));
 }
 
 async function loadDaysInRange(adapter, maxDays) {
@@ -873,9 +901,7 @@ async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE,
         const keyInfo = apiKeyMap[apiKeyVal];
         const apiKeyMasked = maskApiKey(apiKeyVal);
         const keyName = keyInfo?.name || apiKeyMasked || r.apiKey.slice(0, 8) + "...";
-        // Key by the FULL api key (same as the daily rollup + lastUsed overlay)
-        // — masking here collided all keys sharing a prefix into one bucket.
-        const akKey = `${r.apiKey}|${r.model}|${r.provider || "unknown"}`;
+        const akKey = `${apiKeyMasked}|${r.model}|${r.provider || "unknown"}`;
         if (!stats.byApiKey[akKey]) {
           stats.byApiKey[akKey] = { requests: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, cost: 0, rawModel: r.model, provider: providerDisplayName, apiKeyMasked, keyName, apiKeyKey: apiKeyMasked, lastUsed: r.timestamp };
         }
