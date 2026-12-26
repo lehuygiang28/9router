@@ -90,6 +90,31 @@ describe("usageRepo serviceTier persistence", () => {
     expect(withTier).toMatch(/\| tier=ultrafast$/);
   });
 
+  it("backfills meta.serviceTier when dedup hits an existing row", async () => {
+    const ts = new Date().toISOString();
+    await db.saveRequestUsage({
+      provider: "codex",
+      model: "gpt-dedup-tier",
+      connectionId: "conn-dedup",
+      tokens: { prompt_tokens: 7, completion_tokens: 2 },
+      timestamp: ts,
+      status: "ok",
+    });
+    await db.saveRequestUsage({
+      provider: "codex",
+      model: "gpt-dedup-tier",
+      connectionId: "conn-dedup",
+      tokens: { prompt_tokens: 7, completion_tokens: 2 },
+      timestamp: ts,
+      status: "ok",
+      serviceTier: "priority",
+    });
+
+    const history = await db.getUsageHistory({ limit: 10 });
+    const row = history.find((r) => r.model === "gpt-dedup-tier");
+    expect(row?.serviceTier).toBe("priority");
+  });
+
   it("getRecentLogs stays compatible without tier (7-part core)", async () => {
     await db.saveRequestUsage({
       provider: "openai",

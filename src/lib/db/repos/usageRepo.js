@@ -332,7 +332,7 @@ export async function saveRequestUsage(entry) {
     // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
     await db.transaction(async () => {
       const existing = await db.get(
-        `SELECT id, endpoint, combo FROM usageHistory
+        `SELECT id, endpoint, combo, meta FROM usageHistory
          WHERE timestamp = ?
            AND COALESCE(provider, '') = COALESCE(?, '')
            AND COALESCE(model, '') = COALESCE(?, '')
@@ -350,10 +350,21 @@ export async function saveRequestUsage(entry) {
 
       const comboVal = normalizeCombo(entry.combo);
       if (existing) {
-        if ((!existing.endpoint && entry.endpoint) || (!existing.combo && comboVal)) {
+        const patchComboOrEndpoint = (!existing.endpoint && entry.endpoint) || (!existing.combo && comboVal);
+        const incomingTier = serviceTierFromEntry(entry);
+        const needsTierMeta = incomingTier && !serviceTierFromMeta(existing.meta);
+        if (patchComboOrEndpoint) {
           await db.run(
             `UPDATE usageHistory SET endpoint = COALESCE(endpoint, ?), combo = COALESCE(combo, ?) WHERE id = ?`,
             [entry.endpoint || null, comboVal, existing.id],
+          );
+          usageReadCacheDirty = true;
+        }
+        if (needsTierMeta) {
+          const mergedMeta = { ...parseJson(existing.meta, {}), serviceTier: incomingTier };
+          await db.run(
+            `UPDATE usageHistory SET meta = ? WHERE id = ?`,
+            [stringifyJson(mergedMeta), existing.id],
           );
           usageReadCacheDirty = true;
         }

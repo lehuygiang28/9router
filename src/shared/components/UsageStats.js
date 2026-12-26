@@ -26,16 +26,16 @@ import dynamic from "next/dynamic";
 // Lazy-load: keeps @xyflow/react and recharts out of the initial bundle
 const ProviderTopology = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderTopology"), { ssr: false });
 import { parseTimestamp } from "@/lib/time.js";
+import { usageStatsApiUrl } from "@/app/(dashboard)/dashboard/usage/utils/usagePeriodQuery";
+const UsageChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/UsageChart"), { ssr: false });
+const ProviderBarChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderBarChart"), { ssr: false });
+const TopModelsChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/TopModelsChart"), { ssr: false });
 
 function serviceTierBadgeLabel(serviceTier) {
   if (serviceTier === "priority") return "fast";
   if (serviceTier === "ultrafast") return "ultrafast";
   return null;
 }
-import { usageStatsApiUrl } from "@/app/(dashboard)/dashboard/usage/utils/usagePeriodQuery";
-const UsageChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/UsageChart"), { ssr: false });
-const ProviderBarChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderBarChart"), { ssr: false });
-const TopModelsChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/TopModelsChart"), { ssr: false });
 
 function timeAgo(timestamp) {
   const ms = parseTimestamp(timestamp)?.getTime() ?? Date.parse(timestamp);
