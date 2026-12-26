@@ -784,12 +784,19 @@ export default function ModelSelectModal({
 
             <div className="flex flex-wrap gap-1.5">
               {(() => {
+                const grouped = groupModelsForVariantUI(group.models);
+                const codexProviderQueryMatches = providerId === "codex" && !parsedQuery.isEmpty && (
+                  matchesSearch(group.name, parsedQuery) ||
+                  (allowProviderWildcard && (
+                    (group.alias && matchesSearch(group.alias, parsedQuery)) ||
+                    matchesSearch(providerId, parsedQuery) ||
+                    matchesSearch(`${group.alias}/*`, parsedQuery)
+                  ))
+                );
                 const { groups: variantGroups, ungrouped } = providerId === "codex"
-                  ? filterVariantModelGroups(
-                    groupModelsForVariantUI(group.models),
-                    parsedQuery,
-                    matchesSearch
-                  )
+                  ? (codexProviderQueryMatches
+                    ? grouped
+                    : filterVariantModelGroups(grouped, parsedQuery, matchesSearch))
                   : { groups: [], ungrouped: group.models };
 
                 const renderModelChip = (model) => {
