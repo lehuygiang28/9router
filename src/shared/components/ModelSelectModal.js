@@ -767,11 +767,13 @@ export default function ModelSelectModal({
 
             <div className="flex flex-wrap gap-1.5">
               {(() => {
-                const { groups: variantGroups, ungrouped } = filterVariantModelGroups(
-                  groupModelsForVariantUI(group.models),
-                  parsedQuery,
-                  matchesSearch
-                );
+                const { groups: variantGroups, ungrouped } = providerId === "codex"
+                  ? filterVariantModelGroups(
+                    groupModelsForVariantUI(group.models),
+                    parsedQuery,
+                    matchesSearch
+                  )
+                  : { groups: [], ungrouped: group.models };
 
                 const renderModelChip = (model) => {
                   const isSelected = selectedModel === model.value;

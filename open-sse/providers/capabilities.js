@@ -949,7 +949,9 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
 
   // Canonical exact lookup strips vendor prefix: "anthropic/claude-opus-4.7" -> "claude-opus-4.7".
   let baseModel = model.includes("/") ? model.split("/").pop() : model;
-  baseModel = stripModelServiceTierMarker(baseModel).model;
+  if (provider === "codex" || provider === "cx") {
+    baseModel = stripModelServiceTierMarker(baseModel).model;
+  }
 
   // CommandCode wire is /alpha/generate for every model. Family patterns
   // (deepseek-v4 → thinkingFormat:deepseek, vision:false) must not win here.

@@ -240,8 +240,12 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
     stripContinuityFields(translatedBody);
   }
 
-  if ((provider === "codex" || provider === "cx") && modelInfo.serviceTier) {
-    translatedBody.service_tier = modelInfo.serviceTier;
+  if (provider === "codex" || provider === "cx") {
+    if (modelInfo.serviceTier) {
+      translatedBody.service_tier = modelInfo.serviceTier;
+    } else {
+      delete translatedBody.service_tier;
+    }
   }
 
   // Tool normalization: MCP-equivalent built-in dedup (Claude clients) + same-name

@@ -147,6 +147,16 @@ describe("handleChatCore codex tier injection", () => {
     expect(upstream?.service_tier).toBe("ultrafast");
   });
 
+  it("strips body service_tier on Codex when the model id had no tier marker", async () => {
+    const upstream = await lastUpstreamBody({
+      model: "gpt-6.2-sol",
+      serviceTier: null,
+      sourceFormatOverride: FORMATS.OPENAI,
+      bodyExtra: { service_tier: "ultrafast" },
+    });
+    expect(upstream?.service_tier).toBeUndefined();
+  });
+
   it("strips tier markers for routing without injecting service_tier on non-codex providers", async () => {
     const upstream = await lastUpstreamBody({
       model: "gpt-5",
