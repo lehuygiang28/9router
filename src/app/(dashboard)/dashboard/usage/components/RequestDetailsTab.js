@@ -10,6 +10,7 @@ import { cn } from "@/shared/utils/cn";
 import { AI_PROVIDERS, getProviderByAlias } from "@/shared/constants/providers";
 import { formatLocalDateTime, getBrowserViewerTimeZone } from "@/lib/time.js";
 import { getInputTokens, getOutputTokens, getCachedTokens, getCacheCreationTokens } from "./tokenDisplay";
+import { ServiceTierBadge } from "@/shared/components/UsageStats.js";
 
 let providerNameCache = null;
 let providerNodesCache = null;
@@ -301,7 +302,10 @@ export default function RequestDetailsTab() {
                       {detail.endpoint || "—"}
                     </td>
                     <td className="max-w-[260px] truncate p-4 font-mono text-sm text-text-main">
-                      {detail.model}
+                      <span className="inline-flex items-center min-w-0">
+                        <span className="truncate">{detail.model}</span>
+                        <ServiceTierBadge serviceTier={detail.serviceTier} />
+                      </span>
                     </td>
                     <td className="max-w-[180px] truncate p-4 text-sm text-text-main">
                        <span className="font-medium">

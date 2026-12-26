@@ -751,7 +751,8 @@ export class CodexExecutor extends BaseExecutor {
     for (const key of CODEX_DROPPED_PARAMS) delete body[key];
 
     if (body.service_tier === "fast") body.service_tier = "priority";
-    if (body.service_tier && body.service_tier !== "priority") delete body.service_tier;
+    const serviceTier = body.service_tier;
+    if (serviceTier !== "priority" && serviceTier !== "ultrafast") delete body.service_tier;
 
     // Final allowlist filter — strip any unknown field that could trigger upstream "routing_unsupported"
     for (const k of Object.keys(body)) {

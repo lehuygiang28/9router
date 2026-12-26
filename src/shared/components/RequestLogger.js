@@ -3,6 +3,35 @@
 import { useState, useEffect } from "react";
 import Card from "./Card";
 import Toggle from "./Toggle";
+import Badge from "./Badge";
+
+/** Parse pipe-separated request log line (7 core fields; optional trailing tier). */
+export function parseRequestLogLine(log) {
+  const parts = String(log || "").split(" | ");
+  if (parts.length < 7) return null;
+  const tierPart = parts.length >= 8 ? parts[7] : "";
+  const tierMatch = typeof tierPart === "string" && tierPart.startsWith("tier=") ? tierPart.slice(5) : "";
+  const tierLabel = tierMatch === "fast" || tierMatch === "ultrafast" ? tierMatch : null;
+  return {
+    dateTime: parts[0],
+    model: parts[1],
+    provider: parts[2],
+    account: parts[3],
+    inputTokens: parts[4],
+    outputTokens: parts[5],
+    status: parts[6],
+    tierLabel,
+  };
+}
+
+function RequestLogTierBadge({ tierLabel }) {
+  if (!tierLabel) return null;
+  return (
+    <Badge variant="warning" size="sm" className="ml-1 uppercase">
+      {tierLabel}
+    </Badge>
+  );
+}
 
 export default function RequestLogger() {
   const [logs, setLogs] = useState([]);
@@ -73,26 +102,31 @@ export default function RequestLogger() {
               </thead>
               <tbody className="divide-y divide-border/50">
                 {logs.map((log, i) => {
-                  const parts = log.split(" | ");
-                  if (parts.length < 7) return null;
+                  const row = parseRequestLogLine(log);
+                  if (!row) return null;
 
-                  const status = parts[6];
+                  const { status, tierLabel } = row;
                   const isPending = status.includes("PENDING");
                   const isFailed = status.includes("FAILED");
                   const isSuccess = status.includes("OK");
 
                   return (
                     <tr key={i} className={`hover:bg-primary/5 transition-colors ${isPending ? 'bg-primary/5' : ''}`}>
-                      <td className="px-3 py-1.5 border-r border-border text-text-muted">{parts[0]}</td>
-                      <td className="px-3 py-1.5 border-r border-border font-medium">{parts[1]}</td>
-                      <td className="px-3 py-1.5 border-r border-border">
-                        <span className="px-1.5 py-0.5 rounded bg-surface-2 border border-border text-[10px] uppercase font-bold">
-                          {parts[2]}
+                      <td className="px-3 py-1.5 border-r border-border text-text-muted">{row.dateTime}</td>
+                      <td className="px-3 py-1.5 border-r border-border font-medium">
+                        <span className="inline-flex items-center">
+                          {row.model}
+                          <RequestLogTierBadge tierLabel={tierLabel} />
                         </span>
                       </td>
-                      <td className="px-3 py-1.5 border-r border-border truncate max-w-[150px]" title={parts[3]}>{parts[3]}</td>
-                      <td className="px-3 py-1.5 border-r border-border text-right text-primary">{parts[4]}</td>
-                      <td className="px-3 py-1.5 border-r border-border text-right text-success">{parts[5]}</td>
+                      <td className="px-3 py-1.5 border-r border-border">
+                        <span className="px-1.5 py-0.5 rounded bg-surface-2 border border-border text-[10px] uppercase font-bold">
+                          {row.provider}
+                        </span>
+                      </td>
+                      <td className="px-3 py-1.5 border-r border-border truncate max-w-[150px]" title={row.account}>{row.account}</td>
+                      <td className="px-3 py-1.5 border-r border-border text-right text-primary">{row.inputTokens}</td>
+                      <td className="px-3 py-1.5 border-r border-border text-right text-success">{row.outputTokens}</td>
                       <td className={`px-3 py-1.5 font-bold ${isSuccess ? 'text-success' :
                           isFailed ? 'text-error' :
                             'text-primary animate-pulse'

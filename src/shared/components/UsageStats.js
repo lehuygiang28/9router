@@ -26,6 +26,12 @@ import dynamic from "next/dynamic";
 // Lazy-load: keeps @xyflow/react and recharts out of the initial bundle
 const ProviderTopology = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderTopology"), { ssr: false });
 import { parseTimestamp } from "@/lib/time.js";
+
+function serviceTierBadgeLabel(serviceTier) {
+  if (serviceTier === "priority") return "fast";
+  if (serviceTier === "ultrafast") return "ultrafast";
+  return null;
+}
 import { usageStatsApiUrl } from "@/app/(dashboard)/dashboard/usage/utils/usagePeriodQuery";
 const UsageChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/UsageChart"), { ssr: false });
 const ProviderBarChart = dynamic(() => import("@/app/(dashboard)/dashboard/usage/components/ProviderBarChart"), { ssr: false });
@@ -50,6 +56,16 @@ function TimeAgo({ timestamp }) {
   }, []);
   
   return <>{timeAgo(timestamp)}</>;
+}
+
+export function ServiceTierBadge({ serviceTier }) {
+  const label = serviceTierBadgeLabel(serviceTier);
+  if (!label) return null;
+  return (
+    <Badge variant="warning" size="sm" className="ml-1 align-middle uppercase">
+      {label}
+    </Badge>
+  );
 }
 
 function RecentRequests({ requests = [] }) {
@@ -81,7 +97,12 @@ function RecentRequests({ requests = [] }) {
                     <td className="py-1.5">
                       <span className={`block w-1.5 h-1.5 rounded-full ${ok ? "bg-success" : "bg-error"}`} />
                     </td>
-                    <td className="py-1.5 font-mono truncate max-w-[120px]" title={r.model}>{r.model}</td>
+                    <td className="py-1.5 font-mono truncate max-w-[120px]" title={r.model}>
+                      <span className="inline-flex items-center gap-0.5 min-w-0">
+                        <span className="truncate">{r.model}</span>
+                        <ServiceTierBadge serviceTier={r.serviceTier} />
+                      </span>
+                    </td>
                     <td className="py-1.5 text-right whitespace-nowrap">
                       <span className="text-primary">{fmt(r.promptTokens)}↑</span>
                       {" "}
