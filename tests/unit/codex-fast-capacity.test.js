@@ -25,6 +25,36 @@ describe("Codex fast tier and capacity handling", () => {
     expect(body.reasoning.effort).toBe("xhigh");
   });
 
+  it.each([
+    ["priority", "priority"],
+    ["ultrafast", "ultrafast"],
+  ])("preserves Codex service_tier %s", (input, expected) => {
+    const body = new CodexExecutor().transformRequest("gpt-5.3-codex", {
+      model: "gpt-5.3-codex",
+      input: "hi",
+      service_tier: input,
+    }, true, {});
+
+    expect(body.service_tier).toBe(expected);
+  });
+
+  it.each([
+    ["flex"],
+    ["default"],
+    ["auto"],
+    [""],
+    [42],
+    [null],
+  ])("strips unsupported service_tier %s", (input) => {
+    const body = new CodexExecutor().transformRequest("gpt-5.3-codex", {
+      model: "gpt-5.3-codex",
+      input: "hi",
+      service_tier: input,
+    }, true, {});
+
+    expect(body.service_tier).toBeUndefined();
+  });
+
   it("uses ChatGPT workspace header fallback", () => {
     const executor = new CodexExecutor();
     const headers = executor.buildHeaders({

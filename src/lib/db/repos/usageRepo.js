@@ -37,6 +37,75 @@ function maskApiKey(key) {
   return trimmed.slice(0, 8) + "***" + trimmed.slice(-4);
 }
 
+function serviceTierFromEntry(entry) {
+  if (entry?.serviceTier === "priority" || entry?.serviceTier === "ultrafast") return entry.serviceTier;
+  return undefined;
+}
+
+function serviceTierFromMeta(meta) {
+  const parsed = typeof meta === "string" ? parseJson(meta, {}) : (meta || {});
+  const tier = parsed?.serviceTier;
+  if (tier === "priority" || tier === "ultrafast") return tier;
+  return undefined;
+}
+
+function serviceTierLogSuffix(metaOrTier) {
+  const tier = metaOrTier === "priority" || metaOrTier === "ultrafast"
+    ? metaOrTier
+    : serviceTierFromMeta(metaOrTier);
+  if (!tier) return "";
+  const label = tier === "priority" ? "fast" : "ultrafast";
+  return ` | tier=${label}`;
+}
+
+function mapRecentRequestFields(e, { includeCached = false } = {}) {
+  const t = e.tokens || {};
+  const serviceTier = serviceTierFromEntry(e) || serviceTierFromMeta(e.meta);
+  const row = {
+    timestamp: normalizeTimestampForApi(e.timestamp),
+    model: e.model,
+    provider: e.provider || "",
+    promptTokens: t.prompt_tokens || t.input_tokens || 0,
+    completionTokens: t.completion_tokens || t.output_tokens || 0,
+    status: e.status || "ok",
+  };
+  if (includeCached) {
+    row.cachedTokens = t.cached_tokens || t.cache_read_input_tokens || 0;
+  }
+  if (serviceTier) row.serviceTier = serviceTier;
+  return row;
+}
+
+function usageHistoryServiceTierFields(meta) {
+  const serviceTier = serviceTierFromMeta(meta);
+  return serviceTier ? { serviceTier } : {};
+}
+
+function patchRingServiceTier(entry, tier) {
+  if (!tier) return;
+  const tokens = entry.tokens || {};
+  const promptTokens = tokens.prompt_tokens || tokens.input_tokens || 0;
+  const completionTokens = tokens.completion_tokens || tokens.output_tokens || 0;
+  for (const ringEntry of recentRing.items) {
+    const rt = ringEntry.tokens || {};
+    const ringPrompt = rt.prompt_tokens || rt.input_tokens || 0;
+    const ringCompletion = rt.completion_tokens || rt.output_tokens || 0;
+    if (
+      normalizeTimestampForApi(ringEntry.timestamp) === normalizeTimestampForApi(entry.timestamp)
+      && (ringEntry.provider || "") === (entry.provider || "")
+      && (ringEntry.model || "") === (entry.model || "")
+      && (ringEntry.connectionId || "") === (entry.connectionId || "")
+      && (ringEntry.apiKey || "") === (entry.apiKey || "")
+      && ringPrompt === promptTokens
+      && ringCompletion === completionTokens
+    ) {
+      ringEntry.serviceTier = tier;
+      ringEntry.meta = { ...parseJson(ringEntry.meta, {}), serviceTier: tier };
+      break;
+    }
+  }
+}
+
 const PENDING_TIMEOUT_MS = 60 * 1000;
 const RING_CAP = 50;
 const CONN_CACHE_TTL_MS = 30 * 1000;
@@ -160,12 +229,18 @@ async function ensureRingInitialized() {
   recentRing.initialized = true;
   try {
     const db = await getAdapter();
-    const rows = await db.all(`SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, status, tokens FROM usageHistory ORDER BY id DESC LIMIT ?`, [RING_CAP]);
-    recentRing.items = rows.reverse().map((r) => ({
-      timestamp: normalizeTimestampForApi(r.timestamp), provider: r.provider, model: r.model, connectionId: r.connectionId,
-      apiKey: r.apiKey, endpoint: r.endpoint, cost: r.cost, status: r.status,
-      tokens: parseJson(r.tokens, {}),
-    }));
+    const rows = await db.all(`SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, status, tokens, meta FROM usageHistory ORDER BY id DESC LIMIT ?`, [RING_CAP]);
+    recentRing.items = rows.reverse().map((r) => {
+      const meta = parseJson(r.meta, {});
+      const serviceTier = serviceTierFromMeta(meta);
+      return {
+        timestamp: normalizeTimestampForApi(r.timestamp), provider: r.provider, model: r.model, connectionId: r.connectionId,
+        apiKey: r.apiKey, endpoint: r.endpoint, cost: r.cost, status: r.status,
+        tokens: parseJson(r.tokens, {}),
+        meta,
+        ...(serviceTier ? { serviceTier } : {}),
+      };
+    });
   } catch {}
 }
 
@@ -253,15 +328,7 @@ export async function getActiveRequests() {
   const seen = new Set();
   const recentRequests = [...recentRing.items]
     .sort((a, b) => (parseTimestamp(b.timestamp) ?? 0) - (parseTimestamp(a.timestamp) ?? 0))
-    .map((e) => {
-      const t = e.tokens || {};
-      return {
-        timestamp: normalizeTimestampForApi(e.timestamp), model: e.model, provider: e.provider || "",
-        promptTokens: t.prompt_tokens || t.input_tokens || 0,
-        completionTokens: t.completion_tokens || t.output_tokens || 0,
-        status: e.status || "ok",
-      };
-    })
+    .map((e) => mapRecentRequestFields(e))
     .filter((e) => {
       if (e.promptTokens === 0 && e.completionTokens === 0) return false;
       const minute = e.timestamp ? e.timestamp.slice(0, 16) : "";
@@ -295,7 +362,7 @@ export async function saveRequestUsage(entry) {
     // better-sqlite3 is sync → no JS yield mid-transaction → no race in same process.
     await db.transaction(async () => {
       const existing = await db.get(
-        `SELECT id, endpoint, combo FROM usageHistory
+        `SELECT id, endpoint, combo, meta FROM usageHistory
          WHERE timestamp = ?
            AND COALESCE(provider, '') = COALESCE(?, '')
            AND COALESCE(model, '') = COALESCE(?, '')
@@ -313,15 +380,30 @@ export async function saveRequestUsage(entry) {
 
       const comboVal = normalizeCombo(entry.combo);
       if (existing) {
-        if ((!existing.endpoint && entry.endpoint) || (!existing.combo && comboVal)) {
+        const patchComboOrEndpoint = (!existing.endpoint && entry.endpoint) || (!existing.combo && comboVal);
+        const incomingTier = serviceTierFromEntry(entry);
+        const needsTierMeta = incomingTier && !serviceTierFromMeta(existing.meta);
+        if (patchComboOrEndpoint) {
           await db.run(
             `UPDATE usageHistory SET endpoint = COALESCE(endpoint, ?), combo = COALESCE(combo, ?) WHERE id = ?`,
             [entry.endpoint || null, comboVal, existing.id],
           );
           usageReadCacheDirty = true;
         }
+        if (needsTierMeta) {
+          const mergedMeta = { ...parseJson(existing.meta, {}), serviceTier: incomingTier };
+          await db.run(
+            `UPDATE usageHistory SET meta = ? WHERE id = ?`,
+            [stringifyJson(mergedMeta), existing.id],
+          );
+          usageReadCacheDirty = true;
+          patchRingServiceTier(entry, incomingTier);
+        }
         return;
       }
+
+      const persistedTier = serviceTierFromEntry(entry);
+      const metaPayload = persistedTier ? { serviceTier: persistedTier } : {};
 
       await db.run(
         `INSERT INTO usageHistory(timestamp, provider, model, connectionId, apiKey, endpoint, combo, promptTokens, completionTokens, cost, status, tokens, meta) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -329,7 +411,7 @@ export async function saveRequestUsage(entry) {
           entry.timestamp, entry.provider || null, entry.model || null,
           entry.connectionId || null, entry.apiKey || null, entry.endpoint || null, comboVal,
           promptTokens, completionTokens, entry.cost || 0, entry.status || "ok",
-          stringifyJson(tokens), stringifyJson({}),
+          stringifyJson(tokens), stringifyJson(metaPayload),
         ]
       );
 
@@ -350,6 +432,9 @@ export async function saveRequestUsage(entry) {
     });
 
     if (inserted) {
+      if (serviceTierFromEntry(entry)) {
+        entry.meta = { serviceTier: entry.serviceTier };
+      }
       pushToRing(entry);
       invalidateUsageReadCache();
       scheduleStatsEvent("update", 250);
@@ -377,7 +462,7 @@ export async function getUsageHistory(filter = {}) {
   if (limit > 5000) limit = 5000;
   params.push(limit);
   const rows = await db.all(
-    `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, status, tokens FROM usageHistory ${where} ORDER BY id DESC LIMIT ?`,
+    `SELECT timestamp, provider, model, connectionId, apiKey, endpoint, cost, status, tokens, meta FROM usageHistory ${where} ORDER BY id DESC LIMIT ?`,
     params,
   );
 
@@ -385,6 +470,7 @@ export async function getUsageHistory(filter = {}) {
     timestamp: normalizeTimestampForApi(r.timestamp), provider: r.provider, model: r.model,
     connectionId: r.connectionId, apiKeyMasked: maskApiKey(r.apiKey), endpoint: r.endpoint,
     cost: r.cost, status: r.status, tokens: parseJson(r.tokens, {}),
+    ...usageHistoryServiceTierFields(r.meta),
   }));
 }
 
@@ -511,19 +597,17 @@ async function computeUsageStats(period = "all", viewerTimeZone = UTC_TIME_ZONE,
   }
 
   // recentRequests from live history (last 100 entries enough for 20 deduped)
-  const recentRows = await db.all(`SELECT timestamp, provider, model, tokens, status FROM usageHistory ORDER BY id DESC LIMIT 100`);
+  const recentRows = await db.all(`SELECT timestamp, provider, model, tokens, status, meta FROM usageHistory ORDER BY id DESC LIMIT 100`);
   const seen = new Set();
   const recentRequests = recentRows
-    .map((r) => {
-      const t = parseJson(r.tokens, {}) || {};
-      return {
-        timestamp: normalizeTimestampForApi(r.timestamp), model: r.model, provider: r.provider || "",
-        promptTokens: t.prompt_tokens || t.input_tokens || 0,
-        completionTokens: t.completion_tokens || t.output_tokens || 0,
-        cachedTokens: t.cached_tokens || t.cache_read_input_tokens || 0,
-        status: r.status || "ok",
-      };
-    })
+    .map((r) => mapRecentRequestFields({
+      timestamp: r.timestamp,
+      model: r.model,
+      provider: r.provider,
+      status: r.status,
+      tokens: parseJson(r.tokens, {}) || {},
+      meta: parseJson(r.meta, {}),
+    }, { includeCached: true }))
     .filter((e) => {
       if (e.promptTokens === 0 && e.completionTokens === 0) return false;
       const minute = e.timestamp ? e.timestamp.slice(0, 16) : "";
@@ -1017,7 +1101,7 @@ export async function getRecentLogs(limit = 200) {
   try {
     const db = await getAdapter();
     const rows = await db.all(
-      `SELECT timestamp, provider, model, connectionId, promptTokens, completionTokens, status, tokens FROM usageHistory ORDER BY id DESC LIMIT ?`,
+      `SELECT timestamp, provider, model, connectionId, promptTokens, completionTokens, status, tokens, meta FROM usageHistory ORDER BY id DESC LIMIT ?`,
       [limit],
     );
     if (!rows.length) return [];
@@ -1037,7 +1121,8 @@ export async function getRecentLogs(limit = 200) {
       const tk = r.tokens ? parseJson(r.tokens, {}) : {};
       const sent = r.promptTokens ?? tk.prompt_tokens ?? "-";
       const received = r.completionTokens ?? tk.completion_tokens ?? "-";
-      return `${ts} | ${m} | ${p} | ${account} | ${sent} | ${received} | ${r.status || "-"}`;
+      const base = `${ts} | ${m} | ${p} | ${account} | ${sent} | ${received} | ${r.status || "-"}`;
+      return `${base}${serviceTierLogSuffix(r.meta)}`;
     });
   } catch (e) {
     console.error("[usageRepo] getRecentLogs failed:", e.message);

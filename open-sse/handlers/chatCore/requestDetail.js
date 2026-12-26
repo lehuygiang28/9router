@@ -81,8 +81,20 @@ export function extractUsageFromResponse(responseBody) {
   return null;
 }
 
+export function normalizePersistedServiceTier(serviceTier) {
+  if (serviceTier === "priority" || serviceTier === "ultrafast") return serviceTier;
+  return undefined;
+}
+
+/** Display label for logs/UI: priority → fast, ultrafast → ultrafast. */
+export function serviceTierBadgeLabel(serviceTier) {
+  if (serviceTier === "priority") return "fast";
+  if (serviceTier === "ultrafast") return "ultrafast";
+  return null;
+}
+
 export function buildRequestDetail(base, overrides = {}) {
-  return {
+  const detail = {
     provider: base.provider || "unknown",
     model: base.model || "unknown",
     connectionId: base.connectionId || undefined,
@@ -95,12 +107,17 @@ export function buildRequestDetail(base, overrides = {}) {
     response: base.response || {},
     pxpipe: base.pxpipe || undefined,
     status: base.status || "success",
+    serviceTier: base.serviceTier,
     ...overrides
   };
+  const tier = normalizePersistedServiceTier(detail.serviceTier);
+  if (tier) detail.serviceTier = tier;
+  else delete detail.serviceTier;
+  return detail;
 }
 
 // Build the "done" summary: duration, ttft, in/out tokens with cache breakdown
-export function formatDoneLine({ usage, latency }) {
+export function formatDoneLine({ usage, latency, serviceTier }) {
   const u = canonicalizeUsage(usage) || usage || {};
   const inTok = u.prompt_tokens ?? u.input_tokens ?? 0;
   const outTok = u.completion_tokens ?? u.output_tokens ?? 0;
@@ -114,10 +131,12 @@ export function formatDoneLine({ usage, latency }) {
     inStr += ` (CACHE ${parts.join(" ")})`;
   }
   const ttftStr = latency?.ttft ? ` · TTFT ${latency.ttft}ms` : "";
-  return `DONE ${latency?.total ?? 0}ms${ttftStr} · ${inStr} · OUT ${outTok}`;
+  const tierLabel = serviceTierBadgeLabel(serviceTier);
+  const tierStr = tierLabel ? ` · tier=${tierLabel}` : "";
+  return `DONE ${latency?.total ?? 0}ms${ttftStr} · ${inStr} · OUT ${outTok}${tierStr}`;
 }
 
-export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, endpoint, combo, label = "USAGE", silent = false }) {
+export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, endpoint, combo, serviceTier, label = "USAGE", silent = false }) {
   if (!tokens || typeof tokens !== "object") return;
 
   const inTokens = tokens.input_tokens ?? tokens.prompt_tokens ?? 0;
@@ -138,6 +157,7 @@ export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, 
     completion_tokens: tokens.completion_tokens ?? tokens.output_tokens ?? 0
   };
 
+  const persistedTier = normalizePersistedServiceTier(serviceTier);
   saveRequestUsage({
     provider: provider || "unknown",
     model: model || "unknown",
@@ -146,6 +166,7 @@ export function saveUsageStats({ provider, model, tokens, connectionId, apiKey, 
     connectionId: connectionId || undefined,
     apiKey: apiKey || undefined,
     endpoint: endpoint || null,
-    combo: combo || null
+    combo: combo || null,
+    ...(persistedTier ? { serviceTier: persistedTier } : {})
   }).catch(() => {});
 }

@@ -139,6 +139,9 @@ async function flushToDatabase() {
             item.providerRequest.headers = sanitizeHeaders(item.providerRequest.headers);
           }
 
+          const serviceTier = item.serviceTier === "priority" || item.serviceTier === "ultrafast"
+            ? item.serviceTier
+            : undefined;
           const record = {
             id: item.id,
             provider: item.provider || null,
@@ -153,6 +156,7 @@ async function flushToDatabase() {
             providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
             response: truncateField(item.response, config.maxJsonSize),
             pxpipe: item.pxpipe || undefined,
+            ...(serviceTier ? { serviceTier } : {}),
           };
 
           await db.run(
@@ -242,6 +246,9 @@ export async function getRequestDetails(filter = {}) {
   );
   const details = rows.map((r) => {
     const parsed = parseJson(r.data, {});
+    const serviceTier = parsed.serviceTier === "priority" || parsed.serviceTier === "ultrafast"
+      ? parsed.serviceTier
+      : undefined;
     return {
       id: r.id,
       timestamp: normalizeTimestampForApi(r.timestamp),
@@ -252,6 +259,7 @@ export async function getRequestDetails(filter = {}) {
       endpoint: parsed.endpoint || parsed.request?.endpoint || null,
       tokens: parsed.tokens || {},
       latency: parsed.latency || {},
+      ...(serviceTier ? { serviceTier } : {}),
     };
   });
 
