@@ -107,6 +107,7 @@ export function buildRequestDetail(base, overrides = {}) {
     response: base.response || {},
     pxpipe: base.pxpipe || undefined,
     status: base.status || "success",
+    serviceTier: base.serviceTier,
     ...overrides
   };
   const tier = normalizePersistedServiceTier(detail.serviceTier);

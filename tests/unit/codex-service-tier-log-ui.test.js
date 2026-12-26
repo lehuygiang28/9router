@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import {
+  buildRequestDetail,
   formatDoneLine,
   serviceTierBadgeLabel,
   normalizePersistedServiceTier,
@@ -130,6 +131,28 @@ describe("usageRepo serviceTier persistence", () => {
     const parsed = parseRequestLogLine(plain);
     expect(parsed?.tierLabel).toBeNull();
     expect(parsed?.status).toBe("ok");
+  });
+});
+
+describe("buildRequestDetail serviceTier", () => {
+  it.each([
+    ["ultrafast", "ultrafast"],
+    ["priority", "priority"],
+  ])("preserves base serviceTier %s", (input, expected) => {
+    const detail = buildRequestDetail(
+      { provider: "openai", model: "gpt-5", serviceTier: input },
+      { endpoint: null },
+    );
+    expect(detail.serviceTier).toBe(expected);
+  });
+
+  it.each([undefined, "flex"])("omits unsupported base serviceTier %s", (input) => {
+    const detail = buildRequestDetail(
+      { provider: "openai", model: "gpt-5", serviceTier: input },
+      { endpoint: null },
+    );
+    expect(detail.serviceTier).toBeUndefined();
+    expect("serviceTier" in detail).toBe(false);
   });
 });
 
