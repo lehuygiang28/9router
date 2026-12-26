@@ -40,6 +40,7 @@
 
 import { matchPattern } from "./pricing.js";
 import { looksLikeVisionModel } from "./visionPatterns.js";
+import { stripModelServiceTierMarker } from "../utils/modelMarkers.js";
 
 /**
  * Safe floor — every resolved result is merged over this so consumers
@@ -947,7 +948,8 @@ export function getCapabilitiesForModel(provider, model, catalogProvider = provi
   if (!model) return { ...DEFAULT_CAPABILITIES };
 
   // Canonical exact lookup strips vendor prefix: "anthropic/claude-opus-4.7" -> "claude-opus-4.7".
-  const baseModel = model.includes("/") ? model.split("/").pop() : model;
+  let baseModel = model.includes("/") ? model.split("/").pop() : model;
+  baseModel = stripModelServiceTierMarker(baseModel).model;
 
   // CommandCode wire is /alpha/generate for every model. Family patterns
   // (deepseek-v4 → thinkingFormat:deepseek, vision:false) must not win here.

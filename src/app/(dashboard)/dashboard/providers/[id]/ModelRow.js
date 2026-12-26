@@ -1,7 +1,7 @@
 import PropTypes from "prop-types";
 import { CapacityBadges } from "@/shared/components";
 
-export default function ModelRow({ model, fullModel, alias, copied, onCopy, testStatus, isCustom, isFree, onDeleteAlias, onTest, isTesting, onDisable, caps, thinkingSuffix }) {
+export default function ModelRow({ model, fullModel, alias, copied, onCopy, testStatus, isCustom, isFree, onDeleteAlias, onTest, isTesting, onDisable, caps, thinkingSuffix, compactPill, pillLabel }) {
   const displayModel = thinkingSuffix ? `${fullModel}(${thinkingSuffix})` : fullModel;
   const borderColor = testStatus === "ok"
     ? "border-green-500/40"
@@ -14,6 +14,33 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
     : testStatus === "error"
     ? "#ef4444"
     : undefined;
+
+  if (compactPill) {
+    return (
+      <div className={`group min-w-0 max-w-full rounded-lg border px-2 py-1.5 ${borderColor} hover:bg-sidebar/50`} title={displayModel}>
+        <div className="flex min-w-0 items-center gap-1">
+          <span className="text-[10px] font-semibold text-primary shrink-0">{pillLabel}</span>
+          <div className="flex shrink-0 items-center gap-0.5">
+            {onTest && (
+              <button type="button" aria-label={`Test ${displayModel}`} onClick={onTest} disabled={isTesting} className="rounded p-0.5 text-text-muted hover:bg-sidebar hover:text-primary">
+                <span className="material-symbols-outlined text-sm" style={isTesting ? { animation: "spin 1s linear infinite" } : undefined}>
+                  {isTesting ? "progress_activity" : "science"}
+                </span>
+              </button>
+            )}
+            <button type="button" aria-label={`Copy ${displayModel}`} onClick={() => onCopy(displayModel, `model-${model.id}`)} className="rounded p-0.5 text-text-muted hover:bg-sidebar hover:text-primary">
+              <span className="material-symbols-outlined text-sm">{copied === `model-${model.id}` ? "check" : "content_copy"}</span>
+            </button>
+            {onDisable ? (
+              <button type="button" aria-label={`Disable ${displayModel}`} onClick={onDisable} className="rounded p-0.5 text-text-muted hover:bg-red-500/10 hover:text-red-500">
+                <span className="material-symbols-outlined text-sm">close</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className={`group w-full sm:w-auto min-w-0 max-w-full rounded-lg border px-3 py-2 ${borderColor} hover:bg-sidebar/50`}>
@@ -109,4 +136,6 @@ ModelRow.propTypes = {
   onDisable: PropTypes.func,
   caps: PropTypes.object,
   thinkingSuffix: PropTypes.string,
+  compactPill: PropTypes.bool,
+  pillLabel: PropTypes.string,
 };

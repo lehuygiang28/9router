@@ -1,14 +1,71 @@
 // Claude Code appends a bracketed context marker to the model name when the
 // 1M-context beta is toggled on: `claude-opus-5` becomes `claude-opus-5[1m]`.
-// The marker is a client-side annotation, not part of any model id: it never
-// matches a combo name, an alias or a `provider/model` pair, so a request that
-// carries it dies at model resolution with "Invalid model format".
-//
-// The capability itself travels in the `anthropic-beta: context-1m-2025-08-07`
-// header, which is forwarded untouched — stripping the marker is enough to let
-// the request route normally and still reach the upstream as a 1M request.
+// Codex clients may also select trailing tier markers `[fast]` / `[ultrafast]`
+// (optionally stacked with `[1m]`). These markers are client/catalog annotations,
+// not upstream model ids.
 
 const CONTEXT_MARKER = /\[1m\]$/i;
+const TIER_FAST = /^fast$/i;
+const TIER_ULTRAFAST = /^ultrafast$/i;
+const TRAILING_TAG = /\[([^\]]+)\]$/i;
+
+function splitProviderPrefix(modelStr) {
+  const slash = modelStr.lastIndexOf("/");
+  if (slash === -1) return { prefix: "", local: modelStr };
+  return { prefix: modelStr.slice(0, slash + 1), local: modelStr.slice(slash + 1) };
+}
+
+function joinProviderPrefix(prefix, local) {
+  return prefix ? `${prefix}${local}` : local;
+}
+
+// Returns { model, serviceTier } — serviceTier is priority | ultrafast | null.
+// Strips only trailing [fast] / [ultrafast] tags (any order, case-insensitive).
+// Leaves [1m] and other trailing tags on the model string.
+export function stripModelServiceTierMarker(modelStr) {
+  if (typeof modelStr !== "string") return { model: modelStr, serviceTier: null };
+
+  const trimmed = modelStr.trim();
+  const { prefix, local } = splitProviderPrefix(trimmed);
+  let rest = local;
+  const trailingTags = [];
+
+  for (;;) {
+    const match = rest.match(TRAILING_TAG);
+    if (!match) break;
+    trailingTags.push(match[1]);
+    rest = rest.slice(0, -match[0].length);
+  }
+
+  if (trailingTags.length === 0) {
+    return { model: modelStr, serviceTier: null };
+  }
+
+  trailingTags.reverse();
+
+  let sawFast = false;
+  let sawUltra = false;
+  const keptTags = [];
+  for (const tag of trailingTags) {
+    if (TIER_FAST.test(tag)) {
+      sawFast = true;
+      continue;
+    }
+    if (TIER_ULTRAFAST.test(tag)) {
+      sawUltra = true;
+      continue;
+    }
+    keptTags.push(tag);
+  }
+
+  let serviceTier = null;
+  if (sawFast && !sawUltra) serviceTier = "priority";
+  else if (sawUltra && !sawFast) serviceTier = "ultrafast";
+
+  const rebuiltLocal = rest + keptTags.map((tag) => `[${tag}]`).join("");
+  const model = rebuiltLocal === local ? modelStr : joinProviderPrefix(prefix, rebuiltLocal);
+  return { model, serviceTier };
+}
 
 // Returns { model, contextMarker } — contextMarker is null when there is none.
 export function stripModelContextMarker(modelStr) {

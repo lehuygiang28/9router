@@ -9,6 +9,7 @@ import { useModelCaps } from "@/shared/hooks/useModelCaps";
 import { getModelsByProviderId, getModelKind } from "@/shared/constants/models";
 import { OAUTH_PROVIDERS, APIKEY_PROVIDERS, FREE_PROVIDERS, FREE_TIER_PROVIDERS, AI_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, getProviderAlias } from "@/shared/constants/providers";
 import { parseSearchQuery, matchesSearch } from "@/shared/utils/modelSearchFilter";
+import { groupModelsForVariantUI, filterVariantModelGroups } from "@/shared/utils/modelVariantGroups";
 import { getDeactivatedProviderIds } from "@/shared/utils/connectionStatus";
 import { translate } from "@/i18n/runtime";
 import { NO_AUTH_PROVIDER_IDS, LIVE_CATALOG_PROVIDERS, TYPED_KINDS, buildStandardProviderModels } from "@/shared/utils/selectableModels";
@@ -765,51 +766,95 @@ export default function ModelSelectModal({
               </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {group.models.map((model) => {
-                const isSelected = selectedModel === model.value;
-                const isPlaceholder = model.isPlaceholder;
-                return (
-                  <button
-                    key={model.value}
-                    onClick={() => handleSelect(model)}
-                    title={isPlaceholder ? "Select to pre-fill, then edit model ID in the input" : undefined}
-                    className={`
-                      px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer
-                      ${isPlaceholder
-                        ? "border-dashed border-border text-text-muted hover:border-brand-500/50 hover:text-primary bg-surface italic"
-                        : isSelected
-                          ? "bg-brand-500/10 text-primary border-brand-500/40"
-                          : addedModelValues.includes(model.value)
-                            ? "bg-brand-500/10 border-brand-500/40 text-primary hover:bg-brand-500/15"
-                            : "bg-surface border-border text-text-main hover:border-brand-500/50 hover:bg-brand-500/5"
-                      }
-                    `}
-                  >
-                    <span className="flex items-center gap-1">
-                      {addedModelValues.includes(model.value) && !isPlaceholder && (
-                        <span className="material-symbols-outlined leading-none" style={{ fontSize: "10px" }}>check</span>
-                      )}
-                      {isPlaceholder ? (
-                        <>
-                          <span className="material-symbols-outlined text-[11px]">edit</span>
-                          {model.name}
-                        </>
-                      ) : model.isCustom ? (
-                        <>
-                          {model.name}
-                          <span className="text-[9px] opacity-60 font-normal">custom</span>
-                          <CapacityBadges caps={getCaps(model.value)} />
-                        </>
-                      ) : (
-                        <>
-                          {model.name}
-                          <CapacityBadges caps={getCaps(model.value)} />
-                        </>
-                      )}
-                    </span>
-                  </button>
+              {(() => {
+                const { groups: variantGroups, ungrouped } = filterVariantModelGroups(
+                  groupModelsForVariantUI(group.models),
+                  parsedQuery,
+                  matchesSearch
                 );
-              })}
+
+                const renderModelChip = (model) => {
+                  const isSelected = selectedModel === model.value;
+                  const isPlaceholder = model.isPlaceholder;
+                  return (
+                    <button
+                      key={model.value}
+                      onClick={() => handleSelect(model)}
+                      title={isPlaceholder ? "Select to pre-fill, then edit model ID in the input" : undefined}
+                      className={`
+                        px-2 py-1 rounded-xl text-xs font-medium transition-all border hover:cursor-pointer
+                        ${isPlaceholder
+                          ? "border-dashed border-border text-text-muted hover:border-brand-500/50 hover:text-primary bg-surface italic"
+                          : isSelected
+                            ? "bg-brand-500/10 text-primary border-brand-500/40"
+                            : addedModelValues.includes(model.value)
+                              ? "bg-brand-500/10 border-brand-500/40 text-primary hover:bg-brand-500/15"
+                              : "bg-surface border-border text-text-main hover:border-brand-500/50 hover:bg-brand-500/5"
+                        }
+                      `}
+                    >
+                      <span className="flex items-center gap-1">
+                        {addedModelValues.includes(model.value) && !isPlaceholder && (
+                          <span className="material-symbols-outlined leading-none" style={{ fontSize: "10px" }}>check</span>
+                        )}
+                        {isPlaceholder ? (
+                          <>
+                            <span className="material-symbols-outlined text-[11px]">edit</span>
+                            {model.name}
+                          </>
+                        ) : model.isCustom ? (
+                          <>
+                            {model.name}
+                            <span className="text-[9px] opacity-60 font-normal">custom</span>
+                            <CapacityBadges caps={getCaps(model.value)} />
+                          </>
+                        ) : (
+                          <>
+                            {model.name}
+                            <CapacityBadges caps={getCaps(model.value)} />
+                          </>
+                        )}
+                      </span>
+                    </button>
+                  );
+                };
+
+                const renderVariantPill = (model, pillLabel) => {
+                  const isAdded = addedModelValues.includes(model.value);
+                  return (
+                    <button
+                      key={model.value}
+                      type="button"
+                      onClick={() => handleSelect(model)}
+                      title={model.value}
+                      className={`px-1.5 py-0.5 rounded-lg text-[10px] font-semibold border transition-all hover:cursor-pointer ${
+                        isAdded
+                          ? "bg-brand-500/10 text-primary border-brand-500/40"
+                          : "bg-surface border-border text-text-muted hover:border-brand-500/50 hover:text-primary"
+                      }`}
+                    >
+                      <span className="flex items-center gap-0.5">
+                        {isAdded && (
+                          <span className="material-symbols-outlined leading-none" style={{ fontSize: "9px" }}>check</span>
+                        )}
+                        {pillLabel}
+                      </span>
+                    </button>
+                  );
+                };
+
+                return (
+                  <>
+                    {ungrouped.map((model) => renderModelChip(model))}
+                    {variantGroups.map((variantGroup) => (
+                      <div key={variantGroup.baseId} className="inline-flex flex-wrap items-center gap-1">
+                        {renderModelChip(variantGroup.baseModel)}
+                        {variantGroup.pills.map((pill) => renderVariantPill(pill.model, pill.pillLabel))}
+                      </div>
+                    ))}
+                  </>
+                );
+              })()}
             </div>
           </div>
         );
