@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button } from "@/shared/components";
 import { getModelsByProviderId } from "@/shared/constants/models";
 import { isAnthropicCompatibleProvider, isOpenAICompatibleProvider } from "@/shared/constants/providers";
+import { groupModelsForVariantUI } from "@/shared/utils/modelVariantGroups";
 
 const STORAGE_KEYS = {
   sessions: "basic-chat.sessions",
@@ -774,25 +775,62 @@ export default function BasicChatPageClient() {
                         <Badge size="sm" variant="default">{group.models.length}</Badge>
                       </div>
                       <div className="grid gap-2 sm:grid-cols-2">
-                        {group.models.map((model) => {
-                          const isActive = model.id === activeModelId;
-                          return (
-                            <button
-                              key={model.id}
-                              type="button"
-                              onClick={() => handleSelectModel(model.id)}
-                              className={`rounded-[14px] border px-3 py-3 text-left transition ${isActive ? "border-primary/40 bg-primary/10" : "border-border bg-surface-2 hover:bg-surface-2"}`}
-                            >
-                              <div className="flex items-start justify-between gap-3">
-                                <div className="min-w-0">
-                                  <p className="truncate text-sm font-medium text-text-main">{model.name}</p>
-                                  <p className="truncate text-[11px] text-text-muted">{model.requestModel}</p>
+                        {(() => {
+                          const layout = group.providerId === "codex"
+                            ? groupModelsForVariantUI(group.models)
+                            : { groups: [], ungrouped: group.models };
+
+                          const renderModelButton = (model) => {
+                            const isActive = model.id === activeModelId;
+                            return (
+                              <button
+                                key={model.id}
+                                type="button"
+                                onClick={() => handleSelectModel(model.id)}
+                                className={`rounded-[14px] border px-3 py-3 text-left transition ${isActive ? "border-primary/40 bg-primary/10" : "border-border bg-surface-2 hover:bg-surface-2"}`}
+                              >
+                                <div className="flex items-start justify-between gap-3">
+                                  <div className="min-w-0">
+                                    <p className="truncate text-sm font-medium text-text-main">{model.name}</p>
+                                    <p className="truncate text-[11px] text-text-muted">{model.requestModel}</p>
+                                  </div>
+                                  {isActive ? <span className="material-symbols-outlined text-[18px] text-blue-300">check_circle</span> : null}
                                 </div>
-                                {isActive ? <span className="material-symbols-outlined text-[18px] text-blue-300">check_circle</span> : null}
-                              </div>
-                            </button>
+                              </button>
+                            );
+                          };
+
+                          return (
+                            <>
+                              {layout.ungrouped.map((model) => renderModelButton(model))}
+                              {layout.groups.map((variantGroup) => (
+                                <div key={variantGroup.baseId} className="sm:col-span-2 rounded-[14px] border border-border bg-surface-2 p-2">
+                                  <div className="mb-2">{renderModelButton(variantGroup.baseModel)}</div>
+                                  <div className="flex flex-wrap gap-1.5 px-1">
+                                    {variantGroup.pills.map((pill) => {
+                                      const isActive = pill.model.id === activeModelId;
+                                      return (
+                                        <button
+                                          key={pill.model.id}
+                                          type="button"
+                                          onClick={() => handleSelectModel(pill.model.id)}
+                                          title={pill.model.requestModel}
+                                          className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold transition ${
+                                            isActive
+                                              ? "border-primary/40 bg-primary/10 text-primary"
+                                              : "border-border text-text-muted hover:border-primary/30 hover:text-primary"
+                                          }`}
+                                        >
+                                          {pill.pillLabel}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              ))}
+                            </>
                           );
-                        })}
+                        })()}
                       </div>
                     </div>
                   ))}
