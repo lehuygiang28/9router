@@ -8,6 +8,7 @@ const CONTEXT_MARKER = /\[1m\]$/i;
 const TIER_FAST = /^fast$/i;
 const TIER_ULTRAFAST = /^ultrafast$/i;
 const TRAILING_TAG = /\[([^\]]+)\]$/i;
+const THINKING_SUFFIX = /\([^()]+\)$/;
 
 function splitProviderPrefix(modelStr) {
   const slash = modelStr.lastIndexOf("/");
@@ -19,14 +20,7 @@ function joinProviderPrefix(prefix, local) {
   return prefix ? `${prefix}${local}` : local;
 }
 
-// Returns { model, serviceTier } — serviceTier is priority | ultrafast | null.
-// Strips only trailing [fast] / [ultrafast] tags (any order, case-insensitive).
-// Leaves [1m] and other trailing tags on the model string.
-export function stripModelServiceTierMarker(modelStr) {
-  if (typeof modelStr !== "string") return { model: modelStr, serviceTier: null };
-
-  const trimmed = modelStr.trim();
-  const { prefix, local } = splitProviderPrefix(trimmed);
+function peelTierBracketMarkers(local) {
   let rest = local;
   const trailingTags = [];
 
@@ -38,7 +32,7 @@ export function stripModelServiceTierMarker(modelStr) {
   }
 
   if (trailingTags.length === 0) {
-    return { model: modelStr, serviceTier: null };
+    return { local, serviceTier: null };
   }
 
   trailingTags.reverse();
@@ -63,7 +57,36 @@ export function stripModelServiceTierMarker(modelStr) {
   else if (sawUltra && !sawFast) serviceTier = "ultrafast";
 
   const rebuiltLocal = rest + keptTags.map((tag) => `[${tag}]`).join("");
-  const model = rebuiltLocal === local ? modelStr : joinProviderPrefix(prefix, rebuiltLocal);
+  return { local: rebuiltLocal, serviceTier };
+}
+
+// Returns { model, serviceTier } — serviceTier is priority | ultrafast | null.
+export function stripModelServiceTierMarker(modelStr) {
+  if (typeof modelStr !== "string") return { model: modelStr, serviceTier: null };
+
+  const trimmed = modelStr.trim();
+  const { prefix, local } = splitProviderPrefix(trimmed);
+
+  let thinkingSuffix = "";
+  let segment = local;
+  if (THINKING_SUFFIX.test(segment) && !/\[[^\]]+\]$/.test(segment)) {
+    const thinkMatch = segment.match(/(\([^()]+\))$/);
+    thinkingSuffix = thinkMatch[1];
+    segment = segment.slice(0, -thinkingSuffix.length);
+  }
+
+  let { local: stripped, serviceTier } = peelTierBracketMarkers(segment);
+  let resultLocal = stripped + thinkingSuffix;
+
+  if (!serviceTier) {
+    const fromFull = peelTierBracketMarkers(local);
+    if (fromFull.serviceTier) {
+      resultLocal = fromFull.local;
+      serviceTier = fromFull.serviceTier;
+    }
+  }
+
+  const model = resultLocal === local ? modelStr : joinProviderPrefix(prefix, resultLocal);
   return { model, serviceTier };
 }
 

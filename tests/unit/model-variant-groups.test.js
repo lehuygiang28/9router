@@ -51,6 +51,20 @@ describe("model variant groups", () => {
     expect(filtered.groups[0].pills).toHaveLength(4);
   });
 
+  it("never duplicates a variant as both base chip and pill when searching tier tokens", () => {
+    const grouped = groupModelsForVariantUI(SAMPLE_MODELS);
+    for (const term of ["ultrafast", "fast", "1m"]) {
+      const parsed = parseSearchQuery(term);
+      const filtered = filterVariantModelGroups(grouped, parsed, matchesSearch);
+      expect(filtered.groups).toHaveLength(1);
+      const group = filtered.groups[0];
+      expect(group.baseModel.id).toBe("cx/gpt-6.2-sol");
+      const pillValues = group.pills.map((pill) => pill.model.value);
+      expect(pillValues).not.toContain(group.baseModel.value);
+      expect(new Set(pillValues).size).toBe(pillValues.length);
+    }
+  });
+
   it("shows only matching pills when the base name does not match", () => {
     const grouped = groupModelsForVariantUI(SAMPLE_MODELS);
     const parsed = parseSearchQuery("ultrafast");

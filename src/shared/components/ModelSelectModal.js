@@ -499,7 +499,7 @@ export default function ModelSelectModal({
         models = models.filter((m) => getCaps(m.value)?.[capFilter] === true);
         if (models.length === 0) return;
       }
-      if (!parsedQuery.isEmpty) {
+      if (!parsedQuery.isEmpty && providerId !== "codex") {
         const providerNameMatches = matchesSearch(group.name, parsedQuery);
         const aliasMatches = allowProviderWildcard && (
           (group.alias && matchesSearch(group.alias, parsedQuery)) ||
@@ -520,6 +520,23 @@ export default function ModelSelectModal({
         });
 
         if (models.length === 0) return;
+      }
+
+      if (!parsedQuery.isEmpty && providerId === "codex") {
+        const providerNameMatches = matchesSearch(group.name, parsedQuery);
+        const aliasMatches = allowProviderWildcard && (
+          (group.alias && matchesSearch(group.alias, parsedQuery)) ||
+          (providerId && matchesSearch(providerId, parsedQuery)) ||
+          matchesSearch(`${group.alias}/*`, parsedQuery)
+        );
+        if (!providerNameMatches && !aliasMatches) {
+          const variantVisible = filterVariantModelGroups(
+            groupModelsForVariantUI(models),
+            parsedQuery,
+            matchesSearch
+          );
+          if (variantVisible.groups.length === 0 && variantVisible.ungrouped.length === 0) return;
+        }
       }
       filtered[providerId] = {
         ...group,

@@ -59,6 +59,29 @@ describe("codex service tier markers", () => {
       .toBe("cx/gpt-6.2-sol");
   });
 
+  it("strips tier markers before a trailing thinking suffix", () => {
+    expect(stripModelServiceTierMarker("cx/gpt-6.2-sol[fast](high)")).toEqual({
+      model: "cx/gpt-6.2-sol(high)",
+      serviceTier: "priority",
+    });
+    expect(stripModelServiceTierMarker("cx/gpt-6.2-sol[1m][ultrafast](high)")).toEqual({
+      model: "cx/gpt-6.2-sol[1m](high)",
+      serviceTier: "ultrafast",
+    });
+    expect(stripModelServiceTierMarker("cx/gpt-6.2-sol[fast][1m](high)")).toEqual({
+      model: "cx/gpt-6.2-sol[1m](high)",
+      serviceTier: "priority",
+    });
+    expect(stripModelServiceTierMarker("cx/gpt-6.2-sol[fast][ultrafast](high)")).toEqual({
+      model: "cx/gpt-6.2-sol(high)",
+      serviceTier: null,
+    });
+    expect(stripModelServiceTierMarker("cx/gpt-6.2-sol(high)[fast]")).toEqual({
+      model: "cx/gpt-6.2-sol(high)",
+      serviceTier: "priority",
+    });
+  });
+
   it("returns no tier when fast and ultrafast markers conflict", () => {
     expect(stripModelServiceTierMarker("cx/gpt-6.2-sol[fast][ultrafast]")).toEqual({
       model: "cx/gpt-6.2-sol",

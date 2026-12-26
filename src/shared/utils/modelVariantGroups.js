@@ -147,9 +147,12 @@ export function filterVariantModelGroups({ groups, ungrouped }, parsedQuery, mat
         continue;
       }
       if (matchingVariants.length > 0) {
+        const pills = matchingVariants.filter((entry) =>
+          entry.pillKey !== "base" && entry.model.value !== group.baseModel.value
+        );
         filteredGroups.push({
           ...group,
-          pills: matchingVariants.filter((entry) => entry.pillKey !== "base"),
+          pills,
         });
       }
     }
