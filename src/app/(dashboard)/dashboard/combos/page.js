@@ -227,7 +227,7 @@ export default function CombosPage() {
   };
 
   const saveComboSystemPrompt = async (comboId, messages) => {
-    await fetch("/api/system-prompts", {
+    const res = await fetch("/api/system-prompts", {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -236,6 +236,10 @@ export default function CombosPage() {
         messages: Array.isArray(messages) ? messagesForApiPatch(messages) : [],
       }),
     });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || translate("Failed to save combo system prompt"));
+    }
   };
 
   const handleSetCapacityAdapter = async (next) => {
@@ -265,7 +269,9 @@ export default function CombosPage() {
           try {
             await saveComboSystemPrompt(created.id, systemMessages);
           } catch (e) {
-            console.log("Error saving combo system prompt:", e);
+            alert(e.message || translate("Failed to save combo system prompt"));
+            await fetchData();
+            return;
           }
         }
         await fetchData();
@@ -291,7 +297,9 @@ export default function CombosPage() {
         try {
           await saveComboSystemPrompt(id, systemMessages);
         } catch (e) {
-          console.log("Error saving combo system prompt:", e);
+          alert(e.message || translate("Failed to save combo system prompt"));
+          await fetchData();
+          return;
         }
         await fetchData();
         setEditingCombo(null);

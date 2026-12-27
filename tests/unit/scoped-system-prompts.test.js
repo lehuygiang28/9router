@@ -235,6 +235,25 @@ describe("injectScopedPrompts stacking, roles, and formats", () => {
   });
 });
 
+describe("normalizeScopedPrompts read hardening", () => {
+  it("drops unsafe keys from providers, combos, and model maps", async () => {
+    const { normalizeScopedPrompts } = await import("@/lib/db/repos/settingsRepo.js");
+    const norm = normalizeScopedPrompts({
+      scopedPrompts: {
+        providers: { __proto__: "evil", openai: "ok" },
+        combos: { constructor: "evil", "combo-1": [{ role: "system", content: "c" }] },
+        models: { prototype: { "gpt-4": "m" }, openai: { __proto__: "m2", "gpt-4": "good" } },
+      },
+    });
+    expect(norm.providers.openai).toEqual([{ role: "system", content: "ok" }]);
+    expect(Object.hasOwn(norm.providers, "__proto__")).toBe(false);
+    expect(norm.combos["combo-1"]).toEqual([{ role: "system", content: "c" }]);
+    expect(Object.hasOwn(norm.combos, "constructor")).toBe(false);
+    expect(norm.models.openai?.["gpt-4"]).toEqual([{ role: "system", content: "good" }]);
+    expect(Object.hasOwn(norm.models, "prototype")).toBe(false);
+  });
+});
+
 describe("patchScopedPrompt (settings repo)", () => {
   it("atomically upserts message arrays and removes scoped entries", async () => {
     const { patchScopedPrompt, normalizeScopedPrompts, getSettings, parsePatchScopedMessages } = await import("@/lib/db/repos/settingsRepo.js");
