@@ -8,7 +8,7 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
-import { getSettings, getComboByName } from "@/lib/localDb";
+import * as localDb from "@/lib/localDb";
 import { normalizeScopedPrompts } from "@/lib/db/repos/settingsRepo.js";
 import { getModelInfo, getComboRoute } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
@@ -40,8 +40,19 @@ function appendComboId(chain, comboId) {
   return base.includes(comboId) ? base : [...base, comboId];
 }
 
+async function resolveComboRecord(comboName) {
+  if (!comboName || !("getComboByName" in localDb)) return null;
+  const lookup = localDb.getComboByName;
+  if (typeof lookup !== "function") return null;
+  try {
+    return await lookup(comboName);
+  } catch {
+    return null;
+  }
+}
+
 async function withComboIdScope(comboName, fn) {
-  const combo = comboName ? await getComboByName(comboName) : null;
+  const combo = await resolveComboRecord(comboName);
   const comboId = combo?.id;
   if (!comboId) return fn();
   const next = appendComboId(comboChainStorage.getStore(), comboId);
@@ -100,7 +111,7 @@ export async function handleChat(request, clientRawRequest = null) {
   }
 
   // Enforce API key if enabled in settings
-  const settings = await getSettings();
+  const settings = await localDb.getSettings();
   if (settings.requireApiKey) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
@@ -238,7 +249,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const comboRoute = await getComboRoute(modelStr);
     const comboModels = comboRoute?.models;
     if (comboModels) {
-      const chatSettings = await getSettings();
+      const chatSettings = await localDb.getSettings();
       // Check for combo-specific strategy first, fallback to global
       const comboStrategies = chatSettings.comboStrategies || {};
       const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
@@ -352,7 +363,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     }
 
     // Use shared chatCore
-    const chatSettings = await getSettings();
+    const chatSettings = await localDb.getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },

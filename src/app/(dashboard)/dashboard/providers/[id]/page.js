@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
@@ -204,6 +204,15 @@ export default function ProviderDetailPage() {
     return levels && levels.includes(thinkingMode) ? thinkingMode : null;
   };
   const providerStorageAlias = isCompatible ? providerId : providerAlias;
+  const systemPromptModelIds = useMemo(
+    () => [
+      ...models.map((m) => m.id),
+      ...customModels
+        .filter((e) => e.providerAlias === providerStorageAlias && (e.kind || e.type || "llm") === "llm")
+        .map((e) => e.id),
+    ],
+    [models, customModels, providerStorageAlias],
+  );
   // Union of levels across this provider's reasoning models — drives the level picker options.
   // Include custom models too (e.g. manually added gpt-5.6-sol → max).
   const providerThinkingLevels = (() => {
@@ -1861,15 +1870,7 @@ export default function ProviderDetailPage() {
       {/* Per-provider user overrides (custom headers / connect timeout) */}
       <CustomConfigCard providerId={providerId} forceVisible={isCompatible} />
 
-      <SystemPromptCard
-        providerId={providerId}
-        modelIds={[
-          ...models.map((m) => m.id),
-          ...customModels
-            .filter((e) => e.providerAlias === providerStorageAlias && (e.kind || e.type || "llm") === "llm")
-            .map((e) => e.id),
-        ]}
-      />
+      <SystemPromptCard providerId={providerId} modelIds={systemPromptModelIds} />
 
       {/* Models */}
       <Card>

@@ -221,6 +221,68 @@ describe("injectScopedPrompts stacking, roles, and formats", () => {
     expect(out.input[3].content[0].text).toBe("hi");
   });
 
+  it("routes Claude developer scoped text into body.system, never body.messages", () => {
+    const body = { system: "BASE", messages: [{ role: ROLE.USER, content: "x" }] };
+    const { body: out } = injectScopedPrompts(body, FORMATS.CLAUDE, {
+      providers: { claude: msgs(["developer", "DEV_SCOPED"]) },
+    }, { providerId: "claude", modelId: "claude-sonnet-4", comboChain: [] });
+    expect(out.system).toContain("DEV_SCOPED");
+    expect(out.messages.some((m) => m.role === ROLE.DEVELOPER)).toBe(false);
+  });
+
+  it("uses output_text for assistant and input_text for user on OpenAI Responses priming", () => {
+    const body = {
+      input: [
+        { type: RESPONSES_ITEM.MESSAGE, role: ROLE.USER, content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text: "client" }] },
+      ],
+    };
+    const { body: out } = injectScopedPrompts(body, FORMATS.OPENAI_RESPONSES, {
+      providers: { openai: msgs(["user", "U1"], ["assistant", "A1"]) },
+    }, { providerId: "openai", modelId: "gpt-4.1", comboChain: [] });
+    const userTurn = out.input.find((i) => i.role === ROLE.USER && i.content?.[0]?.text === "U1");
+    const asstTurn = out.input.find((i) => i.role === ROLE.ASSISTANT && i.content?.[0]?.text === "A1");
+    expect(userTurn.content[0].type).toBe(RESPONSES_ITEM.INPUT_TEXT);
+    expect(asstTurn.content[0].type).toBe(RESPONSES_ITEM.OUTPUT_TEXT);
+  });
+
+  it("applies all system scopes before non-system priming (cross-scope order)", () => {
+    const body = { messages: [{ role: ROLE.USER, content: "client" }] };
+    const { body: out } = injectScopedPrompts(body, FORMATS.OPENAI, {
+      combos: { outer: msgs(["user", "C_USER"], ["assistant", "C_ASST"]) },
+      providers: { openai: msgs(["system", "PROV_SYS"]) },
+      models: { openai: { "gpt-4": msgs(["user", "M_USER"]) } },
+    }, {
+      providerId: "openai",
+      modelId: "gpt-4",
+      comboChain: ["outer"],
+    });
+    expect(out.messages.map((m) => m.role)).toEqual([
+      ROLE.SYSTEM,
+      ROLE.USER,
+      ROLE.ASSISTANT,
+      ROLE.USER,
+      ROLE.USER,
+    ]);
+    expect(out.messages[0].content).toContain("PROV_SYS");
+    expect(out.messages[1].content).toBe("C_USER");
+    expect(out.messages[2].content).toBe("C_ASST");
+    expect(out.messages[3].content).toBe("M_USER");
+    expect(out.messages[4].content).toBe("client");
+  });
+
+  it("keeps later system scope out of an earlier developer message", () => {
+    const body = { messages: [{ role: ROLE.USER, content: "client" }] };
+    const { body: out } = injectScopedPrompts(body, FORMATS.OPENAI, {
+      combos: { c: msgs(["developer", "DEV"]) },
+      providers: { openai: msgs(["system", "PROV_SYS"]) },
+    }, { providerId: "openai", modelId: "gpt-4", comboChain: ["c"] });
+    expect(out.messages[0].role).toBe(ROLE.SYSTEM);
+    expect(out.messages[0].content).toContain("PROV_SYS");
+    expect(out.messages[1].role).toBe(ROLE.DEVELOPER);
+    expect(out.messages[1].content).toBe("DEV");
+    expect(out.messages[2].content).toBe("client");
+  });
+
   it("injects into Claude system blocks and priming messages", () => {
     const body = { system: "CLAUDE_BASE", messages: [{ role: ROLE.USER, content: "x" }] };
     const { body: out } = injectScopedPrompts(body, FORMATS.CLAUDE, {

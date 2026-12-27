@@ -247,10 +247,11 @@ function injectPrimingResponses(body, role, text, state) {
   if (!Array.isArray(input)) return false;
   if (responsesMessageHasRoleText(input, role, text)) return false;
   const idx = nextResponsesInsertAt(input, state);
+  const contentType = role === ROLE.ASSISTANT ? RESPONSES_ITEM.OUTPUT_TEXT : RESPONSES_ITEM.INPUT_TEXT;
   input.splice(idx, 0, {
     type: RESPONSES_ITEM.MESSAGE,
     role,
-    content: [{ type: RESPONSES_ITEM.INPUT_TEXT, text }],
+    content: [{ type: contentType, text }],
   });
   return true;
 }
@@ -272,6 +273,24 @@ function injectPrimingGemini(target, role, text, state) {
   return true;
 }
 
+const GEMINI_SYSTEM_FORMATS = new Set([
+  FORMATS.GEMINI,
+  FORMATS.GEMINI_CLI,
+  FORMATS.VERTEX,
+  FORMATS.ANTIGRAVITY,
+]);
+
+function developerUsesDedicatedChannel(format) {
+  if (format === FORMATS.CLAUDE || format === FORMATS.KIRO || GEMINI_SYSTEM_FORMATS.has(format)) return false;
+  if (format === FORMATS.OPENAI_RESPONSES) return true;
+  return format === FORMATS.OPENAI;
+}
+
+function scopedEntryRole(msg) {
+  if (msg?.role === undefined || msg?.role === null) return "system";
+  return String(msg.role).trim().toLowerCase();
+}
+
 function injectScopedMessage(body, format, { role, content }, state) {
   const text = typeof content === "string" ? content.trim() : "";
   if (!text) return false;
@@ -285,12 +304,18 @@ function injectScopedMessage(body, format, { role, content }, state) {
   }
 
   if (r === ROLE.DEVELOPER) {
+    if (!developerUsesDedicatedChannel(format)) {
+      return injectCustomPrompt(body, format, text);
+    }
+    if (format === FORMATS.OPENAI_RESPONSES && Array.isArray(body.input)) {
+      return injectDeveloperResponses(body, text, state);
+    }
     if (Array.isArray(body.messages)) return injectDeveloperOpenAiMessages(body, text, state);
     if (Array.isArray(body.input)) return injectDeveloperResponses(body, text, state);
     return injectCustomPrompt(body, format, text);
   }
 
-  if (format === FORMATS.GEMINI || format === FORMATS.GEMINI_CLI || format === FORMATS.VERTEX || format === FORMATS.ANTIGRAVITY) {
+  if (GEMINI_SYSTEM_FORMATS.has(format)) {
     if (r === ROLE.USER || r === ROLE.ASSISTANT) {
       return injectPrimingGemini(geminiTarget(body), r, text, state);
     }
@@ -298,6 +323,9 @@ function injectScopedMessage(body, format, { role, content }, state) {
   }
 
   if (r === ROLE.USER || r === ROLE.ASSISTANT) {
+    if (format === FORMATS.OPENAI_RESPONSES && Array.isArray(body.input)) {
+      return injectPrimingResponses(body, r, text, state);
+    }
     if (Array.isArray(body.messages)) return injectPrimingOpenAiMessages(body, r, text, state);
     if (Array.isArray(body.input)) return injectPrimingResponses(body, r, text, state);
   }
@@ -310,9 +338,22 @@ export function injectScopedPrompts(body, format, scopedPrompts, context) {
   if (!messages.length) return { body, applied: 0 };
 
   let working = cloneBodyForScopedInjection(body);
+  const systemMsgs = [];
+  const nonSystemMsgs = [];
+  for (const msg of messages) {
+    if (scopedEntryRole(msg) === "system") systemMsgs.push(msg);
+    else nonSystemMsgs.push(msg);
+  }
+
   const state = { chatPrimingAt: undefined, responsesPrimingAt: undefined, geminiPrimingAt: 0 };
   let applied = 0;
-  for (const msg of messages) {
+  for (const msg of systemMsgs) {
+    if (injectScopedMessage(working, format, msg, state)) applied += 1;
+  }
+  state.chatPrimingAt = undefined;
+  state.responsesPrimingAt = undefined;
+  state.geminiPrimingAt = 0;
+  for (const msg of nonSystemMsgs) {
     if (injectScopedMessage(working, format, msg, state)) applied += 1;
   }
   return { body: working, applied };
