@@ -8,7 +8,8 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
-import { getSettings } from "@/lib/localDb";
+import * as localDb from "@/lib/localDb";
+import { normalizeScopedPrompts } from "@/lib/db/repos/settingsRepo.js";
 import { getModelInfo, getComboRoute } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
@@ -29,6 +30,39 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker, stripModelServiceTierMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+import { AsyncLocalStorage } from "node:async_hooks";
+
+const comboChainStorage = new AsyncLocalStorage();
+
+function appendComboId(chain, comboId) {
+  if (!comboId) return Array.isArray(chain) ? [...chain] : [];
+  const base = Array.isArray(chain) ? chain : [];
+  return base.includes(comboId) ? base : [...base, comboId];
+}
+
+async function resolveComboRecord(comboName) {
+  if (!comboName || !("getComboByName" in localDb)) return null;
+  const lookup = localDb.getComboByName;
+  if (typeof lookup !== "function") return null;
+  try {
+    return await lookup(comboName);
+  } catch {
+    return null;
+  }
+}
+
+async function withComboIdScope(comboName, fn) {
+  const combo = await resolveComboRecord(comboName);
+  const comboId = combo?.id;
+  if (!comboId) return fn();
+  const next = appendComboId(comboChainStorage.getStore(), comboId);
+  return comboChainStorage.run(next, fn);
+}
+
+function readComboChain() {
+  const chain = comboChainStorage.getStore();
+  return Array.isArray(chain) ? [...chain] : [];
+}
 
 /**
  * Handle chat completion request
@@ -77,7 +111,7 @@ export async function handleChat(request, clientRawRequest = null) {
   }
 
   // Enforce API key if enabled in settings
-  const settings = await getSettings();
+  const settings = await localDb.getSettings();
   if (settings.requireApiKey) {
     if (!apiKey) {
       log.warn("AUTH", "Missing API key (requireApiKey=true)");
@@ -127,7 +161,7 @@ export async function handleChat(request, clientRawRequest = null) {
 
     if (comboStrategy === "fusion") {
       log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
-      return handleFusionChat({
+      return withComboIdScope(modelStr, () => handleFusionChat({
         body,
         models: comboModels,
         handleSingleModel: (b, m, isPanel) => {
@@ -142,13 +176,13 @@ export async function handleChat(request, clientRawRequest = null) {
         comboName: modelStr,
         judgeModel: comboStrategies[modelStr]?.judgeModel,
         tuning: comboStrategies[modelStr]?.fusionTuning,
-      });
+      }));
     }
 
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
     const comboCfg = comboStrategies[modelStr] || {};
     log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-    return handleComboChat({
+    return withComboIdScope(modelStr, () => handleComboChat({
       body,
       models: augmentedModels,
       handleSingleModel: withCapacityAdapterStripping(
@@ -173,7 +207,7 @@ export async function handleChat(request, clientRawRequest = null) {
             log,
           })
         : null,
-    });
+    }));
   }
 
   // Single model request — may still switch to a capacity-adapter model if the
@@ -215,7 +249,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const comboRoute = await getComboRoute(modelStr);
     const comboModels = comboRoute?.models;
     if (comboModels) {
-      const chatSettings = await getSettings();
+      const chatSettings = await localDb.getSettings();
       // Check for combo-specific strategy first, fallback to global
       const comboStrategies = chatSettings.comboStrategies || {};
       const comboSpecificStrategy = comboStrategies[modelStr]?.fallbackStrategy;
@@ -229,7 +263,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
       if (comboStrategy === "fusion") {
         log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
-        return handleFusionChat({
+        return withComboIdScope(modelStr, () => handleFusionChat({
           body,
           models: comboModels,
           handleSingleModel: (b, m, isPanel) => {
@@ -244,7 +278,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           comboName: modelStr,
           judgeModel: comboStrategies[modelStr]?.judgeModel,
           tuning: comboStrategies[modelStr]?.fusionTuning,
-        });
+        }));
       }
 
       const comboStickyLimit = chatSettings.comboStickyRoundRobinLimit;
@@ -252,7 +286,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       const nestedSession = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
       const nestedSessionId = nestedSession?.sessionId || null;
       log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-      return handleComboChat({
+      return withComboIdScope(modelStr, () => handleComboChat({
         body,
         models: augmentedModels,
         handleSingleModel: withCapacityAdapterStripping(
@@ -277,7 +311,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
               log,
             })
           : null,
-      });
+      }));
     }
     log.warn("CHAT", "Invalid model format", { model: modelStr });
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
@@ -329,11 +363,17 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     }
 
     // Use shared chatCore
-    const chatSettings = await getSettings();
+    const chatSettings = await localDb.getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
-      modelInfo: { provider, model, serviceTier },
+      modelInfo: {
+        provider,
+        model,
+        serviceTier,
+        comboChain: readComboChain(),
+        scopedPrompts: normalizeScopedPrompts(chatSettings),
+      },
       credentials: refreshedCredentials,
       log,
       clientRawRequest,

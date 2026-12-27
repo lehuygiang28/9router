@@ -27,6 +27,7 @@ import { takeRenamedToolNames } from "../utils/opencodeFingerprint.js";
 import { injectCaveman } from "../rtk/caveman.js";
 import { injectPonytail } from "../rtk/ponytail.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
+import { injectScopedPrompts } from "../rtk/scopedPrompts.js";
 import { applyReaAllow } from "../translator/concerns/systemPrompt.js";
 import { compressMessages, formatRtkLog } from "../rtk/index.js";
 import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadroomPhantomSavings } from "../rtk/headroom.js";
@@ -335,6 +336,19 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   // Custom prompt: user-authored instruction, independent of the savers above
   if (customPromptEnabled && injectCustomPrompt(translatedBody, finalFormat, customPrompt)) {
     xf.push(`CUSTOMPROMPT:${customPrompt.trim().length}c`);
+  }
+
+  const scopedPrompts = modelInfo.scopedPrompts;
+  if (scopedPrompts && typeof scopedPrompts === "object") {
+    const scoped = injectScopedPrompts(translatedBody, finalFormat, scopedPrompts, {
+      providerId: provider,
+      modelId: model,
+      comboChain: modelInfo.comboChain,
+    });
+    if (scoped.applied > 0) {
+      translatedBody = scoped.body;
+      xf.push(`SCOPEDPROMPT:${scoped.applied}`);
+    }
   }
 
   // PXPIPE: image bulky context (Claude-format bodies only), last saver before dispatch

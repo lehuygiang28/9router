@@ -132,6 +132,177 @@ export async function patchProviderOverride(providerId, override) {
   return mergeWithDefaults(next);
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const SCOPED_MESSAGE_ROLES = new Set(["system", "developer", "user", "assistant"]);
+
+function emptyScopedPrompts() {
+  return { providers: {}, models: {}, combos: {} };
+}
+
+/** Normalize one stored scope value (legacy string or message array) for API output. */
+export function normalizeScopedMessageList(value) {
+  if (value === undefined || value === null) return [];
+  if (typeof value === "string") {
+    const t = value.trim();
+    return t ? [{ role: "system", content: t }] : [];
+  }
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object") continue;
+    const content = typeof item.content === "string" ? item.content.trim() : "";
+    if (!content) continue;
+    const roleRaw = item.role === undefined || item.role === null ? "system" : String(item.role).trim().toLowerCase();
+    const role = SCOPED_MESSAGE_ROLES.has(roleRaw) ? roleRaw : "system";
+    out.push({ role, content });
+  }
+  return out;
+}
+
+/** Validate PATCH payload; supports legacy `prompt` string or `messages` array. */
+export function parsePatchScopedMessages({ messages, prompt } = {}) {
+  if (messages !== undefined) {
+    if (!Array.isArray(messages)) {
+      const err = new Error("messages must be an array");
+      err.status = 400;
+      throw err;
+    }
+    const out = [];
+    for (const item of messages) {
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        const err = new Error("Each message must be an object");
+        err.status = 400;
+        throw err;
+      }
+      if (item.content !== undefined && typeof item.content !== "string") {
+        const err = new Error("message content must be a string");
+        err.status = 400;
+        throw err;
+      }
+      const content = typeof item.content === "string" ? item.content.trim() : "";
+      if (!content) continue;
+      const roleRaw = item.role === undefined || item.role === null ? "system" : String(item.role).trim().toLowerCase();
+      if (!SCOPED_MESSAGE_ROLES.has(roleRaw)) {
+        const err = new Error("Invalid message role");
+        err.status = 400;
+        throw err;
+      }
+      out.push({ role: roleRaw, content });
+    }
+    return out;
+  }
+  if (prompt !== undefined && prompt !== null && typeof prompt !== "string") {
+    const err = new Error("prompt must be a string");
+    err.status = 400;
+    throw err;
+  }
+  return normalizeScopedMessageList(prompt ?? "");
+}
+
+export function normalizeScopedPrompts(raw) {
+  const sp = raw?.scopedPrompts;
+  if (!sp || typeof sp !== "object" || Array.isArray(sp)) return emptyScopedPrompts();
+  const providers = {};
+  if (sp.providers && typeof sp.providers === "object" && !Array.isArray(sp.providers)) {
+    for (const [pid, val] of Object.entries(sp.providers)) {
+      if (UNSAFE_OBJECT_KEYS.has(pid)) continue;
+      const msgs = normalizeScopedMessageList(val);
+      if (msgs.length) providers[pid] = msgs;
+    }
+  }
+  const combos = {};
+  if (sp.combos && typeof sp.combos === "object" && !Array.isArray(sp.combos)) {
+    for (const [cid, val] of Object.entries(sp.combos)) {
+      if (UNSAFE_OBJECT_KEYS.has(cid)) continue;
+      const msgs = normalizeScopedMessageList(val);
+      if (msgs.length) combos[cid] = msgs;
+    }
+  }
+  const models = {};
+  if (sp.models && typeof sp.models === "object" && !Array.isArray(sp.models)) {
+    for (const [pid, nested] of Object.entries(sp.models)) {
+      if (UNSAFE_OBJECT_KEYS.has(pid) || !nested || typeof nested !== "object" || Array.isArray(nested)) continue;
+      const modelEntries = {};
+      for (const [mid, val] of Object.entries(nested)) {
+        if (UNSAFE_OBJECT_KEYS.has(mid)) continue;
+        const msgs = normalizeScopedMessageList(val);
+        if (msgs.length) modelEntries[mid] = msgs;
+      }
+      if (Object.keys(modelEntries).length) models[pid] = modelEntries;
+    }
+  }
+  return { providers, models, combos };
+}
+
+function isSafeKey(id) {
+  return typeof id === "string" && id.length > 0 && !UNSAFE_OBJECT_KEYS.has(id);
+}
+
+export async function patchScopedPrompt(patch) {
+  const { scope, providerId, modelId, comboId, messages, prompt } = patch || {};
+  if (scope !== "provider" && scope !== "model" && scope !== "combo") {
+    const err = new Error("Invalid scope");
+    err.status = 400;
+    throw err;
+  }
+  const normalized = parsePatchScopedMessages({ messages, prompt });
+
+  const db = await getAdapter();
+  let next;
+  await db.transaction(async () => {
+    const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+    const current = row ? parseJson(row.data, {}) : {};
+    const scoped = normalizeScopedPrompts(current);
+
+    if (scope === "provider") {
+      if (!isSafeKey(providerId)) {
+        const err = new Error("Invalid providerId");
+        err.status = 400;
+        throw err;
+      }
+      if (normalized.length) scoped.providers[providerId] = normalized;
+      else delete scoped.providers[providerId];
+    } else if (scope === "combo") {
+      if (!isSafeKey(comboId)) {
+        const err = new Error("Invalid comboId");
+        err.status = 400;
+        throw err;
+      }
+      if (normalized.length) scoped.combos[comboId] = normalized;
+      else delete scoped.combos[comboId];
+    } else {
+      if (!isSafeKey(providerId) || !isSafeKey(modelId)) {
+        const err = new Error("Invalid providerId or modelId");
+        err.status = 400;
+        throw err;
+      }
+      if (normalized.length) {
+        scoped.models[providerId] = { ...(scoped.models[providerId] || {}), [modelId]: normalized };
+      } else {
+        const nested = { ...(scoped.models[providerId] || {}) };
+        delete nested[modelId];
+        if (Object.keys(nested).length) scoped.models[providerId] = nested;
+        else delete scoped.models[providerId];
+      }
+    }
+
+    const hasAny = Object.keys(scoped.providers).length
+      || Object.keys(scoped.combos).length
+      || Object.keys(scoped.models).length;
+    next = hasAny
+      ? { ...current, scopedPrompts: scoped }
+      : (() => {
+        const { scopedPrompts: _removed, ...rest } = current;
+        return rest;
+      })();
+    await db.run(
+      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+      [stringifyJson(next)],
+    );
+  });
+  return mergeWithDefaults(next);
+}
+
 export async function updateSettings(updates) {
   const db = await getAdapter();
   let next;
