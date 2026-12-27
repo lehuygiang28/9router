@@ -1,5 +1,10 @@
 import { NextResponse } from "next/server";
-import { normalizeScopedPrompts, patchScopedPrompt, getSettings } from "@/lib/db/repos/settingsRepo.js";
+import {
+  normalizeScopedPrompts,
+  patchScopedPrompt,
+  getSettings,
+  parsePatchScopedMessages,
+} from "@/lib/db/repos/settingsRepo.js";
 import { resolveProviderAlias } from "open-sse/services/model.js";
 
 export const dynamic = "force-dynamic";
@@ -27,12 +32,12 @@ export async function PATCH(request) {
       return NextResponse.json({ error: "Invalid body" }, { status: 400 });
     }
 
-    const { scope, providerId, modelId, comboId, prompt } = body;
+    const { scope, providerId, modelId, comboId, prompt, messages } = body;
     if (scope !== "provider" && scope !== "model" && scope !== "combo") {
       return NextResponse.json({ error: "Invalid scope" }, { status: 400 });
     }
-    if (prompt !== undefined && prompt !== null && typeof prompt !== "string") {
-      return NextResponse.json({ error: "prompt must be a string" }, { status: 400 });
+    if (messages === undefined && prompt === undefined) {
+      return NextResponse.json({ error: "messages or prompt is required" }, { status: 400 });
     }
 
     let canonicalProvider = providerId;
@@ -49,12 +54,22 @@ export async function PATCH(request) {
       return NextResponse.json({ error: "Invalid comboId" }, { status: 400 });
     }
 
+    let parsedMessages;
+    try {
+      parsedMessages = parsePatchScopedMessages({ messages, prompt });
+    } catch (parseErr) {
+      if (parseErr?.status === 400) {
+        return NextResponse.json({ error: parseErr.message }, { status: 400 });
+      }
+      throw parseErr;
+    }
+
     const settings = await patchScopedPrompt({
       scope,
       providerId: canonicalProvider,
       modelId,
       comboId,
-      prompt: prompt ?? "",
+      messages: parsedMessages,
     });
     return NextResponse.json(normalizeScopedPrompts(settings));
   } catch (error) {

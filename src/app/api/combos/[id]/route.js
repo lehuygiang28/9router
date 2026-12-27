@@ -90,7 +90,7 @@ export async function DELETE(request, { params }) {
     if (prev?.name) resetComboRotation(prev.name);
 
     try {
-      await patchScopedPrompt({ scope: "combo", comboId: id, prompt: "" });
+      await patchScopedPrompt({ scope: "combo", comboId: id, messages: [] });
     } catch (promptErr) {
       console.log("Error clearing combo scoped prompt:", promptErr);
     }
