@@ -132,6 +132,106 @@ export async function patchProviderOverride(providerId, override) {
   return mergeWithDefaults(next);
 }
 
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function emptyScopedPrompts() {
+  return { providers: {}, models: {}, combos: {} };
+}
+
+export function normalizeScopedPrompts(raw) {
+  const sp = raw?.scopedPrompts;
+  if (!sp || typeof sp !== "object" || Array.isArray(sp)) return emptyScopedPrompts();
+  const providers = sp.providers && typeof sp.providers === "object" && !Array.isArray(sp.providers)
+    ? { ...sp.providers }
+    : {};
+  const combos = sp.combos && typeof sp.combos === "object" && !Array.isArray(sp.combos)
+    ? { ...sp.combos }
+    : {};
+  const models = {};
+  if (sp.models && typeof sp.models === "object" && !Array.isArray(sp.models)) {
+    for (const [pid, nested] of Object.entries(sp.models)) {
+      if (UNSAFE_OBJECT_KEYS.has(pid) || !nested || typeof nested !== "object" || Array.isArray(nested)) continue;
+      models[pid] = { ...nested };
+    }
+  }
+  return { providers, models, combos };
+}
+
+function trimOrNull(text) {
+  if (typeof text !== "string") return null;
+  const t = text.trim();
+  return t || null;
+}
+
+function isSafeKey(id) {
+  return typeof id === "string" && id.length > 0 && !UNSAFE_OBJECT_KEYS.has(id);
+}
+
+export async function patchScopedPrompt(patch) {
+  const { scope, providerId, modelId, comboId, prompt } = patch || {};
+  if (scope !== "provider" && scope !== "model" && scope !== "combo") {
+    const err = new Error("Invalid scope");
+    err.status = 400;
+    throw err;
+  }
+  const trimmed = trimOrNull(prompt);
+
+  const db = await getAdapter();
+  let next;
+  await db.transaction(async () => {
+    const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+    const current = row ? parseJson(row.data, {}) : {};
+    const scoped = normalizeScopedPrompts(current);
+
+    if (scope === "provider") {
+      if (!isSafeKey(providerId)) {
+        const err = new Error("Invalid providerId");
+        err.status = 400;
+        throw err;
+      }
+      if (trimmed) scoped.providers[providerId] = trimmed;
+      else delete scoped.providers[providerId];
+    } else if (scope === "combo") {
+      if (!isSafeKey(comboId)) {
+        const err = new Error("Invalid comboId");
+        err.status = 400;
+        throw err;
+      }
+      if (trimmed) scoped.combos[comboId] = trimmed;
+      else delete scoped.combos[comboId];
+    } else {
+      if (!isSafeKey(providerId) || !isSafeKey(modelId)) {
+        const err = new Error("Invalid providerId or modelId");
+        err.status = 400;
+        throw err;
+      }
+      if (trimmed) {
+        scoped.models[providerId] = { ...(scoped.models[providerId] || {}), [modelId]: trimmed };
+      } else {
+        const nested = { ...(scoped.models[providerId] || {}) };
+        delete nested[modelId];
+        if (Object.keys(nested).length) scoped.models[providerId] = nested;
+        else delete scoped.models[providerId];
+      }
+    }
+
+    const hasAny = Object.keys(scoped.providers).length
+      || Object.keys(scoped.combos).length
+      || Object.keys(scoped.models).length;
+    next = hasAny
+      ? { ...current, scopedPrompts: scoped }
+      : (() => {
+        const { scopedPrompts: _removed, ...rest } = current;
+        return rest;
+      })();
+    await db.run(
+      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+      [stringifyJson(next)],
+    );
+  });
+  return mergeWithDefaults(next);
+}
+
 export async function updateSettings(updates) {
   const db = await getAdapter();
   let next;

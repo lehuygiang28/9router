@@ -8,7 +8,8 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { handleAntigravityQuotaError, clearAntigravityStrikes } from "../services/antigravityQuota.js";
-import { getSettings } from "@/lib/localDb";
+import { getSettings, getComboByName } from "@/lib/localDb";
+import { normalizeScopedPrompts } from "@/lib/db/repos/settingsRepo.js";
 import { getModelInfo, getComboRoute } from "../services/model.js";
 import { handleChatCore } from "open-sse/handlers/chatCore.js";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
@@ -29,6 +30,30 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker, stripModelServiceTierMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
+
+function appendComboId(chain, comboId) {
+  if (!comboId) return Array.isArray(chain) ? [...chain] : [];
+  const base = Array.isArray(chain) ? chain : [];
+  return base.includes(comboId) ? base : [...base, comboId];
+}
+
+async function withComboIdScope(request, comboName, fn) {
+  const combo = comboName ? await getComboByName(comboName) : null;
+  const comboId = combo?.id;
+  if (!request || !comboId) return fn();
+  const prev = request._9routerComboIdChain;
+  request._9routerComboIdChain = appendComboId(prev, comboId);
+  try {
+    return await fn();
+  } finally {
+    request._9routerComboIdChain = prev;
+  }
+}
+
+function readComboChain(request) {
+  const chain = request?._9routerComboIdChain;
+  return Array.isArray(chain) ? [...chain] : [];
+}
 
 /**
  * Handle chat completion request
@@ -127,7 +152,7 @@ export async function handleChat(request, clientRawRequest = null) {
 
     if (comboStrategy === "fusion") {
       log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
-      return handleFusionChat({
+      return withComboIdScope(request, modelStr, () => handleFusionChat({
         body,
         models: comboModels,
         handleSingleModel: (b, m, isPanel) => {
@@ -142,13 +167,13 @@ export async function handleChat(request, clientRawRequest = null) {
         comboName: modelStr,
         judgeModel: comboStrategies[modelStr]?.judgeModel,
         tuning: comboStrategies[modelStr]?.fusionTuning,
-      });
+      }));
     }
 
     const comboStickyLimit = settings.comboStickyRoundRobinLimit;
     const comboCfg = comboStrategies[modelStr] || {};
     log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-    return handleComboChat({
+    return withComboIdScope(request, modelStr, () => handleComboChat({
       body,
       models: augmentedModels,
       handleSingleModel: withCapacityAdapterStripping(
@@ -173,7 +198,7 @@ export async function handleChat(request, clientRawRequest = null) {
             log,
           })
         : null,
-    });
+    }));
   }
 
   // Single model request — may still switch to a capacity-adapter model if the
@@ -229,7 +254,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
 
       if (comboStrategy === "fusion") {
         log.info("CHAT", `Combo "${modelStr}" with ${comboModels.length} models (strategy: fusion)`);
-        return handleFusionChat({
+        return withComboIdScope(request, modelStr, () => handleFusionChat({
           body,
           models: comboModels,
           handleSingleModel: (b, m, isPanel) => {
@@ -244,7 +269,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           comboName: modelStr,
           judgeModel: comboStrategies[modelStr]?.judgeModel,
           tuning: comboStrategies[modelStr]?.fusionTuning,
-        });
+        }));
       }
 
       const comboStickyLimit = chatSettings.comboStickyRoundRobinLimit;
@@ -252,7 +277,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       const nestedSession = resolveSessionIdentity({ headers: clientRawRequest?.headers, body });
       const nestedSessionId = nestedSession?.sessionId || null;
       log.info("CHAT", `Combo "${modelStr}" with ${augmentedModels.length} models (strategy: ${comboStrategy}, sticky: ${comboStickyLimit})`);
-      return handleComboChat({
+      return withComboIdScope(request, modelStr, () => handleComboChat({
         body,
         models: augmentedModels,
         handleSingleModel: withCapacityAdapterStripping(
@@ -277,7 +302,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
               log,
             })
           : null,
-      });
+      }));
     }
     log.warn("CHAT", "Invalid model format", { model: modelStr });
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
@@ -333,7 +358,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
-      modelInfo: { provider, model, serviceTier },
+      modelInfo: {
+        provider,
+        model,
+        serviceTier,
+        comboChain: readComboChain(request),
+        scopedPrompts: normalizeScopedPrompts(chatSettings),
+      },
       credentials: refreshedCredentials,
       log,
       clientRawRequest,

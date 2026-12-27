@@ -25,6 +25,7 @@ import AddCustomModelModal from "./AddCustomModelModal";
 import BulkImportCodexModal from "./BulkImportCodexModal";
 import BulkImportGrokCliModal from "./BulkImportGrokCliModal";
 import CustomConfigCard from "./CustomConfigCard";
+import SystemPromptCard from "./SystemPromptCard";
 import AutoPingScheduleModal from "./AutoPingScheduleModal";
 import WebLoginButton, { WEB_LOGIN_PROVIDERS } from "../components/WebLoginButton.js";
 import MinimaxLeaseButton from "../components/MinimaxLeaseButton.js";
@@ -1859,6 +1860,16 @@ export default function ProviderDetailPage() {
 
       {/* Per-provider user overrides (custom headers / connect timeout) */}
       <CustomConfigCard providerId={providerId} forceVisible={isCompatible} />
+
+      <SystemPromptCard
+        providerId={providerId}
+        modelIds={[
+          ...models.map((m) => m.id),
+          ...customModels
+            .filter((e) => e.providerAlias === providerStorageAlias && (e.kind || e.type || "llm") === "llm")
+            .map((e) => e.id),
+        ]}
+      />
 
       {/* Models */}
       <Card>

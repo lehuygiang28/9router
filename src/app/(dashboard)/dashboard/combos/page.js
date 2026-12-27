@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -82,6 +83,7 @@ export default function CombosPage() {
   const [selectedIds, setSelectedIds] = useState([]);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [comboScopedPrompts, setComboScopedPrompts] = useState({});
   const { copied, copy } = useCopyToClipboard();
 
   useEffect(() => {
@@ -185,10 +187,11 @@ export default function CombosPage() {
 
   const fetchData = async () => {
     try {
-      const [combosRes, providersRes, settingsRes] = await Promise.all([
+      const [combosRes, providersRes, settingsRes, promptsRes] = await Promise.all([
         fetch("/api/combos"),
         fetch("/api/providers"),
         fetch("/api/settings"),
+        fetch("/api/system-prompts"),
       ]);
       const combosData = await combosRes.json();
       const providersData = await providersRes.json();
@@ -206,11 +209,23 @@ export default function CombosPage() {
         normalized[cap.key] = normalizeCapEntry(rawAdapter[cap.key]);
       }
       setCapacityAdapter(normalized);
+      if (promptsRes.ok) {
+        const promptsData = await promptsRes.json();
+        setComboScopedPrompts(promptsData.combos || {});
+      }
     } catch (error) {
       console.log("Error fetching data:", error);
     } finally {
       setLoading(false);
     }
+  };
+
+  const saveComboSystemPrompt = async (comboId, prompt) => {
+    await fetch("/api/system-prompts", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ scope: "combo", comboId, prompt: prompt || "" }),
+    });
   };
 
   const handleSetCapacityAdapter = async (next) => {
@@ -227,13 +242,22 @@ export default function CombosPage() {
   };
 
   const handleCreate = async (data) => {
+    const { systemPrompt, ...comboData } = data;
     try {
       const res = await fetch("/api/combos", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify(comboData),
       });
       if (res.ok) {
+        const created = await res.json();
+        if (created?.id) {
+          try {
+            await saveComboSystemPrompt(created.id, systemPrompt);
+          } catch (e) {
+            console.log("Error saving combo system prompt:", e);
+          }
+        }
         await fetchData();
         setShowCreateModal(false);
       } else {
@@ -246,13 +270,19 @@ export default function CombosPage() {
   };
 
   const handleUpdate = async (id, data) => {
+    const { systemPrompt, ...comboData } = data;
     try {
       const res = await fetch(`/api/combos/${id}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(data),
+        body: JSON.stringify(comboData),
       });
       if (res.ok) {
+        try {
+          await saveComboSystemPrompt(id, systemPrompt);
+        } catch (e) {
+          console.log("Error saving combo system prompt:", e);
+        }
         await fetchData();
         setEditingCombo(null);
       } else {
@@ -584,6 +614,7 @@ export default function CombosPage() {
                   onSetStrategy={(patch) => handleSetComboStrategy(combo.name, patch)}
                   selected={selectedIds.includes(combo.id)}
                   onToggleSelect={() => toggleSelect(combo.id)}
+                  hasSystemPrompt={Boolean(comboScopedPrompts[combo.id]?.trim())}
                 />
               ));
             })()}
@@ -607,6 +638,7 @@ export default function CombosPage() {
           onClose={() => setShowCreateModal(false)}
           onSave={handleCreate}
           activeProviders={activeProviders}
+          initialSystemPrompt=""
         />
       )}
 
@@ -619,6 +651,7 @@ export default function CombosPage() {
           onClose={() => setEditingCombo(null)}
           onSave={(data) => handleUpdate(editingCombo.id, data)}
           activeProviders={activeProviders}
+          initialSystemPrompt={comboScopedPrompts[editingCombo.id] || ""}
         />
       )}
 
@@ -668,7 +701,7 @@ function getRouterModelStatus(routerModel, activeProviders) {
   return { ready: false, label: "Not configured", providerId };
 }
 
-function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], copied, onCopy, onEdit, onDelete, strategy = {}, onSetStrategy, selected = false, onToggleSelect }) {
+function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], copied, onCopy, onEdit, onDelete, strategy = {}, onSetStrategy, selected = false, onToggleSelect, hasSystemPrompt = false }) {
   const [showJudgeSelect, setShowJudgeSelect] = useState(false);
   const [showRouterSelect, setShowRouterSelect] = useState(false);
   const [showPolicyModal, setShowPolicyModal] = useState(false);
@@ -700,7 +733,12 @@ function ComboCard({ combo, getCaps, comboByName = {}, activeProviders = [], cop
             <span className="material-symbols-outlined text-primary text-[18px]">layers</span>
           </div>
           <div className="min-w-0 flex-1">
-            <code className="block truncate font-mono text-sm font-medium">{combo.name}</code>
+            <div className="flex flex-wrap items-center gap-2">
+              <code className="block truncate font-mono text-sm font-medium">{combo.name}</code>
+              {hasSystemPrompt && (
+                <Badge variant="success" size="sm">System prompt</Badge>
+              )}
+            </div>
             <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
               {combo.models.length === 0 ? (
                 <span className="text-xs text-text-muted italic">No models</span>
@@ -1196,7 +1234,7 @@ function ModelItem({ id, index, model, isFirst, isLast, share, onEdit, onMoveUp,
   );
 }
 
-function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null, roundRobin = false }) {
+function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindFilter = null, roundRobin = false, initialSystemPrompt = "" }) {
   // Initialize state with combo values - key prop on parent handles reset on remount
   const [name, setName] = useState(combo?.name || "");
   const [rows, setRows] = useState(() => (combo?.models || []).map((model, i) => ({ model, weight: normalizeWeight(combo?.modelWeights?.[i]) })));
@@ -1205,6 +1243,8 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
   const [saving, setSaving] = useState(false);
   const [nameError, setNameError] = useState("");
   const [modelAliases, setModelAliases] = useState({});
+  const [systemPromptExpanded, setSystemPromptExpanded] = useState(false);
+  const [systemPrompt, setSystemPrompt] = useState(initialSystemPrompt || "");
   const models = rows.map((r) => r.model);
   const weights = rows.map((r) => r.weight);
 
@@ -1302,7 +1342,12 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
   const handleSave = async () => {
     if (!validateName(name)) return;
     setSaving(true);
-    await onSave({ name: name.trim(), models, modelWeights: hasCustomShare(weights) ? weights : null });
+    await onSave({
+      name: name.trim(),
+      models,
+      modelWeights: hasCustomShare(weights) ? weights : null,
+      systemPrompt,
+    });
     setSaving(false);
   };
 
@@ -1379,6 +1424,29 @@ function ComboFormModal({ isOpen, combo, onClose, onSave, activeProviders, kindF
               <span className="material-symbols-outlined text-[16px]">add</span>
               Add Model
             </button>
+          </div>
+
+          <div className="border-t border-border pt-2">
+            <button
+              type="button"
+              onClick={() => setSystemPromptExpanded((v) => !v)}
+              className="flex w-full items-center justify-between text-left text-sm font-medium"
+            >
+              <span>System prompt (optional)</span>
+              <span className="material-symbols-outlined text-text-muted text-[18px]">
+                {systemPromptExpanded ? "expand_less" : "expand_more"}
+              </span>
+            </button>
+            {systemPromptExpanded && (
+              <textarea
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                rows={3}
+                spellCheck={false}
+                placeholder="Instructions applied when this combo is routed…"
+                className="mt-2 w-full rounded-md border border-border bg-background px-3 py-2 text-sm focus:border-brand-500 focus:outline-none"
+              />
+            )}
           </div>
 
           {/* Actions */}

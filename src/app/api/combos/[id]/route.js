@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { getComboById, updateCombo, deleteCombo, getComboByName } from "@/lib/localDb";
+import { patchScopedPrompt } from "@/lib/db/repos/settingsRepo.js";
 import { resetComboRotation } from "open-sse/services/combo.js";
 import { parseModelWeights } from "open-sse/services/comboWeights.js";
 
@@ -87,7 +88,13 @@ export async function DELETE(request, { params }) {
     }
 
     if (prev?.name) resetComboRotation(prev.name);
-    
+
+    try {
+      await patchScopedPrompt({ scope: "combo", comboId: id, prompt: "" });
+    } catch (promptErr) {
+      console.log("Error clearing combo scoped prompt:", promptErr);
+    }
+
     return NextResponse.json({ success: true });
   } catch (error) {
     console.log("Error deleting combo:", error);
