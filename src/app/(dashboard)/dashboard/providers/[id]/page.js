@@ -15,6 +15,7 @@ import { translate } from "@/i18n/runtime";
 import { fetchSuggestedModels } from "@/shared/utils/providerModelsFetcher";
 import { applyQoderModelNames, getProviderCustomModelRows } from "@/shared/utils/providerCustomModels";
 import ModelRow from "./ModelRow";
+import { groupModelsForVariantUI } from "@/shared/utils/modelVariantGroups";
 import PassthroughModelsSection from "./PassthroughModelsSection";
 import CompatibleModelsSection from "./CompatibleModelsSection";
 import ConnectionRow from "./ConnectionRow";
@@ -1235,6 +1236,9 @@ export default function ProviderDetailPage() {
     const disabledSet = new Set(disabledModelIds);
     const displayModels = allModels.filter((m) => !disabledSet.has(m.id));
     const disabledDisplayModels = allModels.filter((m) => disabledSet.has(m.id));
+    const codexVariantLayout = providerId === "codex"
+      ? groupModelsForVariantUI(displayModels)
+      : { groups: [], ungrouped: displayModels };
     const customModelRows = getProviderCustomModelRows({
       customModels,
       modelAliases,
@@ -1272,7 +1276,7 @@ export default function ProviderDetailPage() {
           />
         ))}
 
-        {displayModels.map((model) => {
+        {codexVariantLayout.ungrouped.map((model) => {
           const fullModel = `${providerStorageAlias}/${model.id}`;
           const oldFormatModel = `${providerId}/${model.id}`;
           const existingAlias = Object.entries(modelAliases).find(
@@ -1296,6 +1300,43 @@ export default function ProviderDetailPage() {
               caps={getCaps(`${providerId}/${model.id}`)}
               thinkingSuffix={resolveThinkingSuffix(model.id)}
             />
+          );
+        })}
+
+        {codexVariantLayout.groups.map((variantGroup) => {
+          const renderModelRow = (model, { compactPill = false, pillLabel = null } = {}) => {
+            const fullModel = `${providerStorageAlias}/${model.id}`;
+            const oldFormatModel = `${providerId}/${model.id}`;
+            const existingAlias = Object.entries(modelAliases).find(
+              ([, m]) => m === fullModel || m === oldFormatModel
+            )?.[0];
+            return (
+              <ModelRow
+                key={model.id}
+                model={model}
+                fullModel={`${providerDisplayAlias}/${model.id}`}
+                alias={existingAlias}
+                copied={copied}
+                onCopy={copy}
+                onSetAlias={(alias) => handleSetAlias(model.id, alias, providerStorageAlias)}
+                onDeleteAlias={() => handleDeleteAlias(existingAlias)}
+                testStatus={modelTestResults[model.id]}
+                onTest={connections.length > 0 || isFreeNoAuth ? () => handleTestModel(model.id) : undefined}
+                isTesting={testingModelIds.has(model.id)}
+                isFree={model.isFree}
+                onDisable={() => handleDisableModel(model.id)}
+                caps={getCaps(`${providerId}/${model.id}`)}
+                thinkingSuffix={resolveThinkingSuffix(model.id)}
+                compactPill={compactPill}
+                pillLabel={pillLabel}
+              />
+            );
+          };
+          return (
+            <div key={variantGroup.baseId} className="flex w-full flex-wrap items-start gap-1.5 sm:w-auto">
+              {renderModelRow(variantGroup.baseModel)}
+              {variantGroup.pills.map((pill) => renderModelRow(pill.model, { compactPill: true, pillLabel: pill.pillLabel }))}
+            </div>
           );
         })}
 

@@ -26,7 +26,7 @@ import { resolveSessionIdentity } from "open-sse/utils/sessionManager.js";
 import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
-import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
+import { stripModelContextMarker, stripModelServiceTierMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 
@@ -53,9 +53,11 @@ export async function handleChat(request, clientRawRequest = null) {
       headers: Object.fromEntries(request.headers.entries())
     };
   }
-  // Claude Code marks a 1M-context request as `<model>[1m]`; the marker matches
-  // no combo, alias or provider/model pair, so it must not reach resolution.
-  // The capability travels in the anthropic-beta header, forwarded as-is.
+  // Claude Code marks a 1M-context request as `<model>[1m]`; Codex may append
+  // `[fast]` / `[ultrafast]` tier markers. None of these match combo/alias ids.
+  const tierStripped = stripModelServiceTierMarker(body.model);
+  const requestServiceTier = tierStripped.serviceTier;
+  if (tierStripped.model !== body.model) body.model = tierStripped.model;
   const { model: modelStr, contextMarker } = stripModelContextMarker(body.model);
   if (contextMarker) body.model = modelStr;
 
@@ -193,13 +195,19 @@ export async function handleChat(request, clientRawRequest = null) {
     });
   }
 
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker ? `${modelStr.slice(modelStr.indexOf("/") + 1)}[${contextMarker}]` : null);
+  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, contextMarker ? `${modelStr.slice(modelStr.indexOf("/") + 1)}[${contextMarker}]` : null, requestServiceTier);
 }
 
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, requestedModel = null, serviceTier = null) {
+  const seatTier = stripModelServiceTierMarker(modelStr);
+  if (seatTier.serviceTier) serviceTier = seatTier.serviceTier;
+  if (seatTier.model !== modelStr) modelStr = seatTier.model;
+  const seatContext = stripModelContextMarker(modelStr);
+  if (seatContext.contextMarker) modelStr = seatContext.model;
+
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
@@ -325,7 +333,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
-      modelInfo: { provider, model },
+      modelInfo: { provider, model, serviceTier },
       credentials: refreshedCredentials,
       log,
       clientRawRequest,
