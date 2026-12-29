@@ -225,6 +225,78 @@ describe("/api/auto-ping", () => {
     expect(Array.isArray(json.claude.options)).toBe(true);
     expect(json.codex.rollup).toBe("idle");
   });
+
+  it("PATCH returns the same provider shape as GET (rollup + connections)", async () => {
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-autoping-api-"));
+    const prevDataDir = process.env.DATA_DIR;
+    process.env.DATA_DIR = tempDir;
+    delete global._dbAdapter;
+    vi.resetModules();
+    try {
+      const { patchAutoPingModel, updateSettings } = await import("@/lib/db/repos/settingsRepo.js");
+      const { createProviderConnection, updateProviderConnection } = await import("@/lib/localDb.js");
+      const { GET, PATCH } = await import("@/app/api/auto-ping/route.js");
+
+      await updateSettings({ codexAutoPing: { connections: { "conn-a": true } } });
+      await patchAutoPingModel("codex", "gpt-5.6-luna");
+
+      const conn = await createProviderConnection({
+        provider: "codex",
+        name: "QA Conn",
+        authType: "oauth",
+        isActive: true,
+        accessToken: "test",
+        email: "qa-autoping@example.com",
+      });
+      const connId = conn.id;
+      await updateProviderConnection(connId, {
+        autoPingLastResult: {
+          at: "2026-01-01T12:00:00.000Z",
+          ok: true,
+          model: "gpt-6-luna",
+          requestedModel: "gpt-5.6-luna",
+          fallbackUsed: true,
+          status: 400,
+          errorCode: "model_not_found",
+          errorMessage: "model_not_found",
+        },
+      });
+      await updateSettings({ codexAutoPing: { connections: { [connId]: true } } });
+
+      const getRes = await GET();
+      const getCodex = (await getRes.json()).codex;
+      expect(getCodex.rollup).toBe("fallback");
+      expect(getCodex.connections[connId]).toBeDefined();
+
+      const patchReset = await PATCH(new Request("http://localhost/api/auto-ping", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: "codex", model: "" }),
+      }));
+      expect(patchReset.status).toBe(200);
+      const resetCodex = (await patchReset.json()).codex;
+      expect(resetCodex.rollup).toBe(getCodex.rollup);
+      expect(resetCodex.connections).toEqual(getCodex.connections);
+      expect(resetCodex.selected).toBeNull();
+      expect(resetCodex.effective).toBe("gpt-6-luna");
+
+      await patchAutoPingModel("codex", "gpt-5.6-luna");
+      const patchSet = await PATCH(new Request("http://localhost/api/auto-ping", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ providerId: "codex", model: "gpt-5.6-luna" }),
+      }));
+      const setCodex = (await patchSet.json()).codex;
+      expect(setCodex.rollup).toBe("fallback");
+      expect(setCodex.connections[connId].state).toBe("fallback");
+      expect(setCodex.selected).toBe("gpt-5.6-luna");
+    } finally {
+      if (prevDataDir === undefined) delete process.env.DATA_DIR;
+      else process.env.DATA_DIR = prevDataDir;
+      delete global._dbAdapter;
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("auto-ping status rollup and records", () => {
@@ -261,6 +333,99 @@ describe("auto-ping status rollup and records", () => {
     expect(status.rollup).toBe("fallback");
     expect(status.connections.a.state).toBe("fallback");
     expect(status.connections.b.state).toBe("ok");
+  });
+
+  it("picks notice connection from rollup worst state, not newest overall", async () => {
+    const {
+      pickAutoPingNoticeConnection,
+      shouldShowAutoPingResetToDefault,
+      buildAutoPingProviderStatus,
+    } = await import("../../src/shared/services/autoPingModels.js");
+    const settings = { codexAutoPing: { connections: { a: true, b: true } } };
+    const connections = [
+      {
+        id: "a",
+        name: "A",
+        autoPingLastResult: {
+          at: "2026-01-01T10:00:00.000Z",
+          ok: true,
+          model: "gpt-6-luna",
+          requestedModel: "gpt-5.6-luna",
+          fallbackUsed: true,
+        },
+      },
+      {
+        id: "b",
+        name: "B",
+        autoPingLastResult: {
+          at: "2026-01-01T12:00:00.000Z",
+          ok: true,
+          model: "gpt-6-luna",
+          requestedModel: "gpt-6-luna",
+          fallbackUsed: false,
+        },
+      },
+    ];
+    const { rollup, connections: byConn } = buildAutoPingProviderStatus("codex", settings, connections);
+    expect(rollup).toBe("fallback");
+    const noticeRow = pickAutoPingNoticeConnection(rollup, byConn);
+    expect(noticeRow.name).toBe("A");
+    expect(shouldShowAutoPingResetToDefault({ rollup, selected: "gpt-5.6-luna", defaultModel: "gpt-6-luna" })).toBe(true);
+  });
+
+  it("prefers failed rollup notice over newer fallback connection", async () => {
+    const {
+      pickAutoPingNoticeConnection,
+      buildAutoPingProviderStatus,
+    } = await import("../../src/shared/services/autoPingModels.js");
+    const settings = { codexAutoPing: { connections: { a: true, b: true } } };
+    const connections = [
+      {
+        id: "a",
+        name: "A",
+        autoPingLastResult: {
+          at: "2026-01-01T12:00:00.000Z",
+          ok: false,
+          model: "gpt-5.6-luna",
+          requestedModel: "gpt-5.6-luna",
+          errorMessage: "model_not_found",
+          status: 400,
+        },
+      },
+      {
+        id: "b",
+        name: "B",
+        autoPingLastResult: {
+          at: "2026-01-01T11:00:00.000Z",
+          ok: true,
+          model: "gpt-6-luna",
+          requestedModel: "gpt-5.6-luna",
+          fallbackUsed: true,
+        },
+      },
+    ];
+    const { rollup, connections: byConn } = buildAutoPingProviderStatus("codex", settings, connections);
+    expect(rollup).toBe("failed");
+    const noticeRow = pickAutoPingNoticeConnection(rollup, byConn);
+    expect(noticeRow.name).toBe("A");
+    expect(noticeRow.state).toBe("failed");
+  });
+
+  it("returns no notice connection when rollup is ok", async () => {
+    const { pickAutoPingNoticeConnection, buildAutoPingProviderStatus } = await import("../../src/shared/services/autoPingModels.js");
+    const settings = { codexAutoPing: { connections: { b: true } } };
+    const connections = [{
+      id: "b",
+      autoPingLastResult: {
+        at: "2026-01-01T12:00:00.000Z",
+        ok: true,
+        model: "gpt-6-luna",
+        requestedModel: "gpt-6-luna",
+      },
+    }];
+    const { rollup, connections: byConn } = buildAutoPingProviderStatus("codex", settings, connections);
+    expect(rollup).toBe("ok");
+    expect(pickAutoPingNoticeConnection(rollup, byConn)).toBeNull();
   });
 
   it("strips token-like substrings from stored error text", async () => {

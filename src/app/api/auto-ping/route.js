@@ -6,8 +6,7 @@ import { getDisabledModels } from "@/lib/disabledModelsDb.js";
 import {
   AUTO_PING_PROVIDER_IDS,
   assertValidAutoPingPatch,
-  buildAutoPingProviderState,
-  buildAutoPingProviderStatus,
+  buildAutoPingProviderPayload,
   isAutoPingProviderId,
   providerAliasForAutoPing,
 } from "@/shared/services/autoPingModels.js";
@@ -30,9 +29,7 @@ export async function GET() {
     for (const providerId of AUTO_PING_PROVIDER_IDS) {
       const disabledIds = disabledIdsForProvider(providerId, disabledByAlias);
       const connections = await getProviderConnections({ provider: providerId }).catch(() => []);
-      const modelState = buildAutoPingProviderState(providerId, settings, disabledIds);
-      const pingStatus = buildAutoPingProviderStatus(providerId, settings, connections);
-      payload[providerId] = { ...modelState, ...pingStatus };
+      payload[providerId] = buildAutoPingProviderPayload(providerId, settings, connections, disabledIds);
     }
     return NextResponse.json(payload);
   } catch (error) {
@@ -67,8 +64,9 @@ export async function PATCH(request) {
     const settings = await patchAutoPingModel(providerId, modelToStore);
 
     const nextDisabled = disabledIdsForProvider(providerId, disabledByAlias);
+    const connections = await getProviderConnections({ provider: providerId }).catch(() => []);
     return NextResponse.json({
-      [providerId]: buildAutoPingProviderState(providerId, settings, nextDisabled),
+      [providerId]: buildAutoPingProviderPayload(providerId, settings, connections, nextDisabled),
     });
   } catch (error) {
     if (error?.status === 400) {

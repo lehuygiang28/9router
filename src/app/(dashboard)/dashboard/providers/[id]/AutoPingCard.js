@@ -3,6 +3,10 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import PropTypes from "prop-types";
 import { Badge, Card } from "@/shared/components";
+import {
+  pickAutoPingNoticeConnection,
+  shouldShowAutoPingResetToDefault,
+} from "@/shared/services/autoPingModels.js";
 
 const AUTO_PING_PROVIDERS = new Set(["codex", "claude"]);
 const DEFAULT_VALUE = "__default__";
@@ -137,23 +141,25 @@ export default function AutoPingCard({ providerId }) {
 
   const handleResetToDefault = () => patchModel("");
 
+  const rollup = info?.rollup || "idle";
+
   const notice = useMemo(() => {
-    const latest = pickLatestConnection(info?.connections);
-    if (!latest || latest.state === "ok") return null;
-    const requested = latest.requestedModel || latest.model;
-    const clock = formatClock(latest.at);
-    const err = latest.errorMessage || latest.errorCode || "error";
-    const statusPart = latest.status ? `HTTP ${latest.status}` : "error";
-    if (latest.state === "fallback" && latest.ok) {
+    const row = pickAutoPingNoticeConnection(rollup, info?.connections);
+    if (!row) return null;
+    const requested = row.requestedModel || row.model;
+    const clock = formatClock(row.at);
+    const err = row.errorMessage || row.errorCode || "error";
+    const statusPart = row.status ? `HTTP ${row.status}` : "error";
+    if (row.state === "fallback") {
       return {
         tone: "warning",
         requested,
-        usedModel: latest.model,
+        usedModel: row.model,
         detail: `${statusPart} ${err}`,
         clock,
       };
     }
-    if (latest.state === "failed") {
+    if (row.state === "failed") {
       return {
         tone: "error",
         requested,
@@ -162,7 +168,13 @@ export default function AutoPingCard({ providerId }) {
       };
     }
     return null;
-  }, [info?.connections]);
+  }, [rollup, info?.connections]);
+
+  const showResetToDefault = shouldShowAutoPingResetToDefault({
+    rollup,
+    selected: info?.selected,
+    defaultModel: info?.default,
+  });
 
   if (!AUTO_PING_PROVIDERS.has(providerId)) return null;
 
@@ -173,7 +185,6 @@ export default function AutoPingCard({ providerId }) {
     { value: DEFAULT_VALUE, label: defaultLabel },
     ...(info?.options || []).map((o) => ({ value: o.id, label: o.name || o.id })),
   ];
-  const rollup = info?.rollup || "idle";
   const pill = statusPillForRollup(rollup, info?.connections);
   const connectionRows = Object.entries(info?.connections || {});
 
@@ -216,43 +227,45 @@ export default function AutoPingCard({ providerId }) {
                 </option>
               ))}
             </select>
-            {notice && (
+            {(notice || showResetToDefault) && (
               <div
                 className={`rounded-lg border px-3 py-2 text-xs ${
-                  notice.tone === "error"
+                  notice?.tone === "error"
                     ? "border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300"
                     : "border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200"
                 }`}
                 role="status"
               >
-                <p className="leading-relaxed">
-                  {notice.tone === "warning" ? (
-                    <>
-                      <code className="text-[11px]">{notice.requested}</code>
-                      {" failed ("}
-                      {notice.detail}
-                      {notice.clock ? ` at ${notice.clock}` : ""}
-                      {" — pinged with default "}
-                      <code className="text-[11px]">{notice.usedModel}</code>
-                      {" instead. Choose another model or reset to default."}
-                    </>
-                  ) : (
-                    <>
-                      {"Auto-ping failed for "}
-                      <code className="text-[11px]">{notice.requested}</code>
-                      {" ("}
-                      {notice.detail}
-                      {notice.clock ? ` at ${notice.clock}` : ""}
-                      {"). Check credentials or pick another model."}
-                    </>
-                  )}
-                </p>
-                {(rollup === "fallback" || info?.selected) && (
+                {notice && (
+                  <p className="leading-relaxed">
+                    {notice.tone === "warning" ? (
+                      <>
+                        <code className="text-[11px]">{notice.requested}</code>
+                        {" failed ("}
+                        {notice.detail}
+                        {notice.clock ? ` at ${notice.clock}` : ""}
+                        {" — pinged with default "}
+                        <code className="text-[11px]">{notice.usedModel}</code>
+                        {" instead. Choose another model or reset to default."}
+                      </>
+                    ) : (
+                      <>
+                        {"Auto-ping failed for "}
+                        <code className="text-[11px]">{notice.requested}</code>
+                        {" ("}
+                        {notice.detail}
+                        {notice.clock ? ` at ${notice.clock}` : ""}
+                        {"). Check credentials or pick another model."}
+                      </>
+                    )}
+                  </p>
+                )}
+                {showResetToDefault && (
                   <button
                     type="button"
                     onClick={handleResetToDefault}
                     disabled={saving || !info}
-                    className="mt-2 font-medium underline underline-offset-2 hover:no-underline disabled:opacity-50"
+                    className={`font-medium underline underline-offset-2 hover:no-underline disabled:opacity-50 ${notice ? "mt-2" : ""}`}
                   >
                     Reset to default
                   </button>

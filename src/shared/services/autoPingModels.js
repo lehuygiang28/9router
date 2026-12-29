@@ -329,3 +329,37 @@ export function buildAutoPingProviderStatus(providerId, settings, connections = 
 export function isAutoPingAuthFailure(status) {
   return status === 401 || status === 403;
 }
+
+/** Most recent connection row whose `state` equals the rolled-up worst state. */
+export function pickAutoPingNoticeConnection(rollup, connectionsMap) {
+  if (!connectionsMap || typeof connectionsMap !== "object") return null;
+  if (rollup !== "fallback" && rollup !== "failed") return null;
+  let best = null;
+  let bestAt = Number.NEGATIVE_INFINITY;
+  for (const row of Object.values(connectionsMap)) {
+    if (!row || row.state !== rollup) continue;
+    const atMs = row.at ? new Date(row.at).getTime() : Number.NaN;
+    if (!Number.isFinite(atMs)) continue;
+    if (atMs >= bestAt) {
+      bestAt = atMs;
+      best = row;
+    }
+  }
+  return best;
+}
+
+export function shouldShowAutoPingResetToDefault({ rollup, selected, defaultModel }) {
+  if (rollup === "fallback") return true;
+  if (rollup === "failed") {
+    const sel = typeof selected === "string" && selected.trim() ? selected.trim() : null;
+    return Boolean(sel && defaultModel && sel !== defaultModel);
+  }
+  return false;
+}
+
+export function buildAutoPingProviderPayload(providerId, settings, connections, disabledIds = []) {
+  return {
+    ...buildAutoPingProviderState(providerId, settings, disabledIds),
+    ...buildAutoPingProviderStatus(providerId, settings, connections),
+  };
+}
