@@ -26,7 +26,7 @@ vi.mock("@/shared/constants/config", () => ({
       claude: {
         settingsKey: "claudeAutoPing",
         quotaKey: "session (5h)",
-        pingModel: "claude-haiku-4-5-20251001",
+        pingModel: "claude-haiku-5-5",
         pingText: "hi",
         pingMaxTokens: 1,
       },
@@ -37,7 +37,7 @@ vi.mock("@/shared/constants/config", () => ({
         resetAtDriftMs: 30000,
         minPingIntervalMs: 600000,
         skipWhenBlockingQuotaExhausted: true,
-        pingModel: "gpt-5.6-terra",
+        pingModel: "gpt-6-luna",
         pingText: "hi",
         pingInstructions: "Reply with OK.",
         pingReasoningEffort: "none",
@@ -68,6 +68,20 @@ vi.mock("open-sse/services/usage/codex.js", () => ({
 
 vi.mock("open-sse/executors/index.js", () => ({
   getExecutor: vi.fn(),
+}));
+
+vi.mock("@/lib/disabledModelsDb.js", () => ({
+  getDisabledModels: vi.fn().mockResolvedValue({}),
+}));
+
+vi.mock("@/shared/services/autoPingModels.js", () => ({
+  resolveEffectiveAutoPingModel: (provider, settings) => {
+    const selected = settings?.autoPingModels?.[provider] ?? null;
+    const defaultModel = provider === "codex" ? "gpt-6-luna" : "claude-haiku-5-5";
+    const effective = (typeof selected === "string" && selected.trim()) ? selected.trim() : defaultModel;
+    return { selected, effective, default: defaultModel, usedFallback: false };
+  },
+  providerAliasForAutoPing: (provider) => (provider === "codex" ? "cx" : provider),
 }));
 
 describe("quota auto-ping", () => {
@@ -278,7 +292,7 @@ describe("quota auto-ping", () => {
     expect(deps.updateProviderConnection).not.toHaveBeenCalled();
   });
 
-  it("sends one tiny gpt-5.6-terra Codex request through the executor", async () => {
+  it("sends one tiny gpt-6-luna Codex request through the executor by default", async () => {
     deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
     deps.getProviderConnections.mockImplementation(async ({ provider }) => (
       provider === "codex"
@@ -295,7 +309,7 @@ describe("quota auto-ping", () => {
     const executor = deps.getExecutor.mock.results[0].value;
     expect(deps.getExecutor).toHaveBeenCalledWith("codex");
     expect(executor.execute).toHaveBeenCalledWith(expect.objectContaining({
-      model: "gpt-5.6-terra",
+      model: "gpt-6-luna",
       stream: true,
       credentials: expect.objectContaining({
         accessToken: "token",
@@ -303,7 +317,7 @@ describe("quota auto-ping", () => {
         providerSpecificData: { workspaceId: "ws-1" },
       }),
       body: {
-        model: "gpt-5.6-terra",
+        model: "gpt-6-luna",
         input: [{
           type: "message",
           role: "user",
@@ -320,6 +334,77 @@ describe("quota auto-ping", () => {
       lastPingedResetAt: "2026-01-01T17:01:00.000Z",
       lastPingedResetKey: "2026-01-01T17:01:00.000Z",
     }));
+  });
+
+  it("uses settings.autoPingModels.codex when set", async () => {
+    deps.getSettings.mockResolvedValue({
+      codexAutoPing: { connections: { "codex-1": true } },
+      autoPingModels: { codex: "gpt-5.6-luna" },
+    });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => (
+      provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
+    ));
+    state.resetCache["codex:codex-1"] = "2026-01-01T17:00:00.000Z";
+    getCodexUsage.mockResolvedValue({
+      quotas: { session: { used: 1, total: 100, remaining: 99, resetAt: "2026-01-01T17:01:00.000Z" } },
+    });
+
+    await runQuotaAutoPingTick(deps, state);
+
+    const executor = deps.getExecutor.mock.results[0].value;
+    expect(executor.execute).toHaveBeenCalledWith(expect.objectContaining({
+      model: "gpt-5.6-luna",
+      body: expect.objectContaining({ model: "gpt-5.6-luna" }),
+    }));
+  });
+
+  it("does not mark Codex ping state on HTTP 400", async () => {
+    deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => (
+      provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
+    ));
+    state.resetCache["codex:codex-1"] = "2026-01-01T17:00:00.000Z";
+    getCodexUsage.mockResolvedValue({
+      quotas: { session: { used: 1, total: 100, remaining: 99, resetAt: "2026-01-01T17:01:00.000Z" } },
+    });
+    deps.getExecutor.mockReturnValue({
+      execute: vi.fn().mockResolvedValue({
+        response: {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { code: "model_not_found", message: "missing" } }),
+          body: { cancel: vi.fn() },
+        },
+      }),
+    });
+
+    await runQuotaAutoPingTick(deps, state);
+    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    expect(state.failureCache["codex:codex-1"]).toBeDefined();
+  });
+
+  it("does not mark Codex ping state on SSE response.failed inside HTTP 200", async () => {
+    const ssePayload = "event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"model_not_found\"}}}\n\n";
+    deps.getSettings.mockResolvedValue({ codexAutoPing: { connections: { "codex-1": true } } });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => (
+      provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
+    ));
+    state.resetCache["codex:codex-1"] = "2026-01-01T17:00:00.000Z";
+    getCodexUsage.mockResolvedValue({
+      quotas: { session: { used: 1, total: 100, remaining: 99, resetAt: "2026-01-01T17:01:00.000Z" } },
+    });
+    deps.getExecutor.mockReturnValue({
+      execute: vi.fn().mockResolvedValue({
+        response: {
+          ok: true,
+          text: async () => ssePayload,
+        },
+      }),
+    });
+
+    await runQuotaAutoPingTick(deps, state);
+    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    expect(state.failureCache["codex:codex-1"]).toBeDefined();
   });
 
   it("does not ping same Codex reset twice when seconds drift", async () => {
@@ -473,7 +558,7 @@ describe("quota auto-ping", () => {
 
     expect(deps.proxyAwareFetch).toHaveBeenCalledTimes(1);
     expect(JSON.parse(deps.proxyAwareFetch.mock.calls[0][1].body)).toMatchObject({
-      model: "claude-haiku-4-5-20251001",
+      model: "claude-haiku-5-5",
       max_tokens: 1,
       messages: [{ role: "user", content: "hi" }],
     });
