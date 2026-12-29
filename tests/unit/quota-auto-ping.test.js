@@ -74,15 +74,30 @@ vi.mock("@/lib/disabledModelsDb.js", () => ({
   getDisabledModels: vi.fn().mockResolvedValue({}),
 }));
 
-vi.mock("@/shared/services/autoPingModels.js", () => ({
-  resolveEffectiveAutoPingModel: (provider, settings) => {
-    const selected = settings?.autoPingModels?.[provider] ?? null;
-    const defaultModel = provider === "codex" ? "gpt-6-luna" : "claude-haiku-5-5";
-    const effective = (typeof selected === "string" && selected.trim()) ? selected.trim() : defaultModel;
-    return { selected, effective, default: defaultModel, usedFallback: false };
-  },
-  providerAliasForAutoPing: (provider) => (provider === "codex" ? "cx" : provider),
-}));
+vi.mock("@/shared/services/autoPingModels.js", () => {
+  const defaultFor = (provider) => (provider === "codex" ? "gpt-6-luna" : "claude-haiku-5-5");
+  return {
+    resolveEffectiveAutoPingModel: (provider, settings) => {
+      const selected = settings?.autoPingModels?.[provider] ?? null;
+      const defaultModel = defaultFor(provider);
+      const effective = (typeof selected === "string" && selected.trim()) ? selected.trim() : defaultModel;
+      return { selected, effective, default: defaultModel, usedFallback: false };
+    },
+    getDefaultAutoPingModel: defaultFor,
+    isAutoPingAuthFailure: (status) => status === 401 || status === 403,
+    buildAutoPingLastResult: (fields) => ({
+      at: fields.at || new Date().toISOString(),
+      ok: fields.ok === true,
+      model: fields.model || "",
+      requestedModel: fields.requestedModel || "",
+      fallbackUsed: fields.fallbackUsed === true,
+      status: Number.isFinite(fields.status) ? fields.status : null,
+      errorCode: fields.errorCode || "",
+      errorMessage: fields.errorMessage || "",
+    }),
+    providerAliasForAutoPing: (provider) => (provider === "codex" ? "cx" : provider),
+  };
+});
 
 describe("quota auto-ping", () => {
   let runQuotaAutoPingTick;
@@ -379,7 +394,9 @@ describe("quota auto-ping", () => {
     });
 
     await runQuotaAutoPingTick(deps, state);
-    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
+      autoPingLastResult: expect.objectContaining({ ok: false, model: "gpt-6-luna" }),
+    }));
     expect(state.failureCache["codex:codex-1"]).toBeDefined();
   });
 
@@ -403,7 +420,112 @@ describe("quota auto-ping", () => {
     });
 
     await runQuotaAutoPingTick(deps, state);
-    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
+      autoPingLastResult: expect.objectContaining({ ok: false }),
+    }));
+    expect(state.failureCache["codex:codex-1"]).toBeDefined();
+  });
+
+  it("falls back to default Codex model when selected model fails then default succeeds", async () => {
+    const execute = vi.fn()
+      .mockResolvedValueOnce({
+        response: {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { code: "model_not_found" } }),
+          body: { cancel: vi.fn() },
+        },
+      })
+      .mockResolvedValueOnce({
+        response: { ok: true, text: async () => "" },
+      });
+    deps.getExecutor.mockReturnValue({ execute });
+    deps.getSettings.mockResolvedValue({
+      autoPingModels: { codex: "gpt-5.6-luna" },
+      codexAutoPing: { connections: { "codex-1": true } },
+    });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => (
+      provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
+    ));
+    state.resetCache["codex:codex-1"] = "2026-01-01T17:00:00.000Z";
+    getCodexUsage.mockResolvedValue({
+      quotas: { session: { used: 1, total: 100, remaining: 99, resetAt: "2026-01-01T17:01:00.000Z" } },
+    });
+
+    await runQuotaAutoPingTick(deps, state);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute.mock.calls[1][0].model).toBe("gpt-6-luna");
+    expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
+      lastPingAt: expect.any(String),
+      autoPingLastResult: expect.objectContaining({
+        ok: true,
+        fallbackUsed: true,
+        model: "gpt-6-luna",
+        requestedModel: "gpt-5.6-luna",
+      }),
+    }));
+    expect(state.failureCache["codex:codex-1"]).toBeUndefined();
+  });
+
+  it("records failure when both selected and default Codex models fail", async () => {
+    const execute = vi.fn()
+      .mockResolvedValue({
+        response: {
+          ok: false,
+          status: 400,
+          json: async () => ({ error: { code: "model_not_found" } }),
+          body: { cancel: vi.fn() },
+        },
+      });
+    deps.getExecutor.mockReturnValue({ execute });
+    deps.getSettings.mockResolvedValue({
+      autoPingModels: { codex: "gpt-5.6-luna" },
+      codexAutoPing: { connections: { "codex-1": true } },
+    });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => (
+      provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
+    ));
+    state.resetCache["codex:codex-1"] = "2026-01-01T17:00:00.000Z";
+    getCodexUsage.mockResolvedValue({
+      quotas: { session: { used: 1, total: 100, remaining: 99, resetAt: "2026-01-01T17:01:00.000Z" } },
+    });
+
+    await runQuotaAutoPingTick(deps, state);
+
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(deps.updateProviderConnection).toHaveBeenCalledWith("codex-1", expect.objectContaining({
+      autoPingLastResult: expect.objectContaining({ ok: false, fallbackUsed: false }),
+    }));
+    expect(deps.updateProviderConnection.mock.calls[0][1].lastPingAt).toBeUndefined();
+    expect(state.failureCache["codex:codex-1"]).toBeDefined();
+  });
+
+  it("does not retry Codex ping on 401", async () => {
+    const execute = vi.fn().mockResolvedValue({
+      response: {
+        ok: false,
+        status: 401,
+        json: async () => ({ error: { code: "invalid_api_key" } }),
+        body: { cancel: vi.fn() },
+      },
+    });
+    deps.getExecutor.mockReturnValue({ execute });
+    deps.getSettings.mockResolvedValue({
+      autoPingModels: { codex: "gpt-5.6-luna" },
+      codexAutoPing: { connections: { "codex-1": true } },
+    });
+    deps.getProviderConnections.mockImplementation(async ({ provider }) => (
+      provider === "codex" ? [{ id: "codex-1", provider: "codex", authType: "oauth", accessToken: "token" }] : []
+    ));
+    state.resetCache["codex:codex-1"] = "2026-01-01T17:00:00.000Z";
+    getCodexUsage.mockResolvedValue({
+      quotas: { session: { used: 1, total: 100, remaining: 99, resetAt: "2026-01-01T17:01:00.000Z" } },
+    });
+
+    await runQuotaAutoPingTick(deps, state);
+
+    expect(execute).toHaveBeenCalledTimes(1);
     expect(state.failureCache["codex:codex-1"]).toBeDefined();
   });
 
@@ -511,7 +633,13 @@ describe("quota auto-ping", () => {
     vi.setSystemTime(new Date("2026-01-01T12:00:30.000Z"));
     await runQuotaAutoPingTick(deps, state);
     expect(deps.proxyAwareFetch).toHaveBeenCalledTimes(1);
-    expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    if (failure === "HTTP error") {
+      expect(deps.updateProviderConnection).toHaveBeenCalledWith("claude-1", expect.objectContaining({
+        autoPingLastResult: expect.objectContaining({ ok: false }),
+      }));
+    } else {
+      expect(deps.updateProviderConnection).not.toHaveBeenCalled();
+    }
     expect(state.resetCache["claude:claude-1"]).toBe("2026-01-01T12:00:00.000Z");
 
     vi.setSystemTime(new Date("2026-01-01T12:01:30.000Z"));

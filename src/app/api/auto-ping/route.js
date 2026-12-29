@@ -1,11 +1,13 @@
 // Auth: non-public /api/* routes require dashboard JWT (see src/dashboardGuard.js).
 import { NextResponse } from "next/server";
 import { getSettings, patchAutoPingModel } from "@/lib/db/repos/settingsRepo.js";
+import { getProviderConnections } from "@/lib/localDb";
 import { getDisabledModels } from "@/lib/disabledModelsDb.js";
 import {
   AUTO_PING_PROVIDER_IDS,
   assertValidAutoPingPatch,
   buildAutoPingProviderState,
+  buildAutoPingProviderStatus,
   isAutoPingProviderId,
   providerAliasForAutoPing,
 } from "@/shared/services/autoPingModels.js";
@@ -27,7 +29,10 @@ export async function GET() {
     const payload = {};
     for (const providerId of AUTO_PING_PROVIDER_IDS) {
       const disabledIds = disabledIdsForProvider(providerId, disabledByAlias);
-      payload[providerId] = buildAutoPingProviderState(providerId, settings, disabledIds);
+      const connections = await getProviderConnections({ provider: providerId }).catch(() => []);
+      const modelState = buildAutoPingProviderState(providerId, settings, disabledIds);
+      const pingStatus = buildAutoPingProviderStatus(providerId, settings, connections);
+      payload[providerId] = { ...modelState, ...pingStatus };
     }
     return NextResponse.json(payload);
   } catch (error) {

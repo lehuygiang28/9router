@@ -1,8 +1,14 @@
 import { QUOTA_AUTOPING_CONFIG } from "@/shared/constants/config";
 import { getModelsByProviderId, PROVIDER_ID_TO_ALIAS } from "open-sse/config/providerModels.js";
 import { modelKind, modelQuotaFamily } from "open-sse/providers/models/schema.js";
+import { normalizePingSchedule } from "@/shared/services/quotaPingSchedule.js";
 
 export const AUTO_PING_PROVIDER_IDS = ["codex", "claude"];
+
+/** Upstream no longer serves these for tiny Codex pings; registry ids remain for normal chat. */
+const AUTO_PING_DENIED_MODEL_IDS = {
+  codex: new Set(["gpt-5.6-terra"]),
+};
 
 const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 
@@ -37,10 +43,16 @@ export function hasDisallowedAutoPingModelSuffix(modelId) {
 
 const NON_CHAT_KINDS = new Set(["image", "audio", "stt", "tts", "embedding", "video"]);
 
-export function isEligibleAutoPingRegistryModel(model) {
+export function isAutoPingModelDenied(providerId, modelId) {
+  const denied = AUTO_PING_DENIED_MODEL_IDS[providerId];
+  return Boolean(denied?.has(modelId));
+}
+
+export function isEligibleAutoPingRegistryModel(model, providerId = null) {
   if (!model || typeof model !== "object") return false;
   const id = model.id;
   if (typeof id !== "string" || !id.trim()) return false;
+  if (providerId && isAutoPingModelDenied(providerId, id)) return false;
   if (hasDisallowedAutoPingModelSuffix(id)) return false;
   if (model.disabled === true) return false;
   const kind = modelKind(model);
@@ -51,7 +63,7 @@ export function isEligibleAutoPingRegistryModel(model) {
 }
 
 export function listRegistryChatModels(providerId) {
-  return getModelsByProviderId(providerId).filter(isEligibleAutoPingRegistryModel);
+  return getModelsByProviderId(providerId).filter((m) => isEligibleAutoPingRegistryModel(m, providerId));
 }
 
 export function findRegistryChatModel(providerId, modelId) {
@@ -84,6 +96,7 @@ export function getSelectedAutoPingModel(settings, providerId) {
 
 function isEnabledPingModel(providerId, modelId, disabled) {
   return isSafeAutoPingKey(modelId)
+    && !isAutoPingModelDenied(providerId, modelId)
     && modelBelongsToProvider(providerId, modelId)
     && !disabled.has(modelId);
 }
@@ -191,6 +204,12 @@ export function assertValidAutoPingPatch(providerId, model, disabledIds = []) {
     throw err;
   }
 
+  if (isAutoPingModelDenied(providerId, modelId)) {
+    const err = new Error("Model is not available for auto-ping");
+    err.status = 400;
+    throw err;
+  }
+
   if (!modelBelongsToProvider(providerId, modelId)) {
     const err = new Error("Invalid model for provider");
     err.status = 400;
@@ -210,4 +229,103 @@ export function buildAutoPingProviderState(providerId, settings, disabledIds = [
     default: resolved.default,
     options: listAutoPingModelOptions(providerId, disabledIds),
   };
+}
+
+const TOKEN_LIKE = /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)/gi;
+
+export function sanitizeAutoPingErrorText(value) {
+  if (value === undefined || value === null) return "";
+  const text = String(value).replace(TOKEN_LIKE, "[redacted]").trim();
+  if (!text) return "";
+  return text.slice(0, 120);
+}
+
+export function buildAutoPingLastResult({
+  at,
+  ok,
+  model,
+  requestedModel,
+  fallbackUsed,
+  status,
+  errorCode,
+  errorMessage,
+}) {
+  return {
+    at: at || new Date().toISOString(),
+    ok: ok === true,
+    model: typeof model === "string" ? model : "",
+    requestedModel: typeof requestedModel === "string" ? requestedModel : "",
+    fallbackUsed: fallbackUsed === true,
+    status: typeof status === "number" && Number.isFinite(status) ? status : null,
+    errorCode: sanitizeAutoPingErrorText(errorCode),
+    errorMessage: sanitizeAutoPingErrorText(errorMessage),
+  };
+}
+
+export function normalizeAutoPingLastResult(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return buildAutoPingLastResult({
+    at: raw.at,
+    ok: raw.ok,
+    model: raw.model,
+    requestedModel: raw.requestedModel,
+    fallbackUsed: raw.fallbackUsed,
+    status: raw.status,
+    errorCode: raw.errorCode,
+    errorMessage: raw.errorMessage,
+  });
+}
+
+function connectionAutoPingState(result) {
+  if (!result) return "idle";
+  if (result.ok) return result.fallbackUsed ? "fallback" : "ok";
+  return "failed";
+}
+
+const ROLLUP_RANK = { idle: 0, ok: 1, fallback: 2, failed: 3 };
+
+export function getOptedInAutoPingConnectionIds(providerId, settings) {
+  const providerConfig = QUOTA_AUTOPING_CONFIG.providers?.[providerId];
+  if (!providerConfig) return new Set();
+  const enabledMap = settings?.[providerConfig.settingsKey]?.connections || {};
+  const scheduleMap = settings?.[providerConfig.settingsKey]?.schedules || {};
+  const ids = new Set();
+  for (const [id, on] of Object.entries(enabledMap)) {
+    if (on === true) ids.add(id);
+  }
+  for (const [id, schedule] of Object.entries(scheduleMap)) {
+    if (normalizePingSchedule(schedule) !== null) ids.add(id);
+  }
+  return ids;
+}
+
+/** @returns {{ rollup: "ok"|"fallback"|"failed"|"idle", connections: Record<string, object> }} */
+export function buildAutoPingProviderStatus(providerId, settings, connections = []) {
+  const optedIn = getOptedInAutoPingConnectionIds(providerId, settings);
+  const byConnection = {};
+  let rollup = "idle";
+
+  for (const conn of connections) {
+    if (!optedIn.has(conn.id)) continue;
+    const normalized = normalizeAutoPingLastResult(conn.autoPingLastResult);
+    const state = connectionAutoPingState(normalized);
+    if (normalized) {
+      byConnection[conn.id] = {
+        name: conn.name || conn.email || conn.displayName || conn.id,
+        state,
+        ...normalized,
+      };
+      if (ROLLUP_RANK[state] > ROLLUP_RANK[rollup]) rollup = state;
+    }
+  }
+
+  if (optedIn.size > 0 && rollup === "idle" && Object.keys(byConnection).length === 0) {
+    rollup = "idle";
+  }
+
+  return { rollup, connections: byConnection };
+}
+
+export function isAutoPingAuthFailure(status) {
+  return status === 401 || status === 403;
 }

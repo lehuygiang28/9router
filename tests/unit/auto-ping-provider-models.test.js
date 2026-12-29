@@ -1,4 +1,9 @@
-import { describe, expect, it } from "vitest";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const originalDataDir = process.env.DATA_DIR;
 
 describe("autoPingModels (registry defaults)", () => {
   it("uses gpt-6-luna as the real Codex default and registers it as chat", async () => {
@@ -25,6 +30,24 @@ describe("autoPingModels (registry defaults)", () => {
     expect(getDefaultAutoPingModel("claude")).toBe("claude-haiku-5-5");
     expect(modelBelongsToProvider("claude", "claude-haiku-5-5")).toBe(true);
     expect(isEligibleAutoPingRegistryModel(findRegistryChatModel("claude", "claude-haiku-5-5"))).toBe(true);
+  });
+
+  it("excludes gpt-5.6-terra from Codex auto-ping options and PATCH validation", async () => {
+    const {
+      assertValidAutoPingPatch,
+      listAutoPingModelOptions,
+      resolveEffectiveAutoPingModel,
+    } = await import("../../src/shared/services/autoPingModels.js");
+    const options = listAutoPingModelOptions("codex");
+    expect(options.some((o) => o.id === "gpt-5.6-terra")).toBe(false);
+    expect(() => assertValidAutoPingPatch("codex", "gpt-5.6-terra")).toThrowError(
+      expect.objectContaining({ status: 400 }),
+    );
+    const resolved = resolveEffectiveAutoPingModel("codex", {
+      autoPingModels: { codex: "gpt-5.6-terra" },
+    }, { warn: () => {} });
+    expect(resolved.effective).toBe("gpt-6-luna");
+    expect(resolved.usedFallback).toBe(true);
   });
 
   it("still accepts claude-haiku-4-5-20251001 when explicitly selected", async () => {
@@ -87,6 +110,47 @@ describe("autoPingModels (registry defaults)", () => {
 });
 
 describe("patchAutoPingModel", () => {
+  let tempDir;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "9router-autoping-db-"));
+    process.env.DATA_DIR = tempDir;
+    delete global._dbAdapter;
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    if (originalDataDir === undefined) delete process.env.DATA_DIR;
+    else process.env.DATA_DIR = originalDataDir;
+    delete global._dbAdapter;
+    if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("persists codex and claude under parallel patches (20 rounds)", async () => {
+    const { patchAutoPingModel, getSettings } = await import("@/lib/db/repos/settingsRepo.js");
+    for (let i = 0; i < 20; i += 1) {
+      await Promise.all([
+        patchAutoPingModel("codex", "gpt-6-luna"),
+        patchAutoPingModel("claude", "claude-haiku-4-5-20251001"),
+      ]);
+      const settings = await getSettings();
+      expect(settings.autoPingModels?.codex).toBe("gpt-6-luna");
+      expect(settings.autoPingModels?.claude).toBe("claude-haiku-4-5-20251001");
+    }
+  });
+
+  it("parallel set and reset do not lose unrelated keys", async () => {
+    const { patchAutoPingModel, getSettings } = await import("@/lib/db/repos/settingsRepo.js");
+    await patchAutoPingModel("codex", "gpt-5.6-luna");
+    await Promise.all([
+      patchAutoPingModel("claude", "claude-haiku-5-5"),
+      patchAutoPingModel("codex", null),
+    ]);
+    const settings = await getSettings();
+    expect(settings.autoPingModels?.claude).toBe("claude-haiku-5-5");
+    expect(settings.autoPingModels?.codex).toBeUndefined();
+  });
+
   it("atomically stores independent codex and claude models without clobbering", async () => {
     const { patchAutoPingModel, getSettings } = await import("@/lib/db/repos/settingsRepo.js");
     await patchAutoPingModel("codex", "gpt-5.6-luna");
@@ -159,6 +223,57 @@ describe("/api/auto-ping", () => {
     expect(json.codex.default).toBe("gpt-6-luna");
     expect(json.claude.default).toBe("claude-haiku-5-5");
     expect(Array.isArray(json.claude.options)).toBe(true);
+    expect(json.codex.rollup).toBe("idle");
+  });
+});
+
+describe("auto-ping status rollup and records", () => {
+  it("rolls up provider status from opted-in connections", async () => {
+    const { buildAutoPingProviderStatus } = await import("../../src/shared/services/autoPingModels.js");
+    const settings = {
+      codexAutoPing: { connections: { a: true, b: true } },
+    };
+    const connections = [
+      {
+        id: "a",
+        name: "A",
+        autoPingLastResult: {
+          at: "2026-01-01T12:00:00.000Z",
+          ok: true,
+          model: "gpt-6-luna",
+          requestedModel: "gpt-5.6-luna",
+          fallbackUsed: true,
+        },
+      },
+      {
+        id: "b",
+        name: "B",
+        autoPingLastResult: {
+          at: "2026-01-01T11:00:00.000Z",
+          ok: true,
+          model: "gpt-6-luna",
+          requestedModel: "gpt-6-luna",
+          fallbackUsed: false,
+        },
+      },
+    ];
+    const status = buildAutoPingProviderStatus("codex", settings, connections);
+    expect(status.rollup).toBe("fallback");
+    expect(status.connections.a.state).toBe("fallback");
+    expect(status.connections.b.state).toBe("ok");
+  });
+
+  it("strips token-like substrings from stored error text", async () => {
+    const { sanitizeAutoPingErrorText, buildAutoPingLastResult } = await import("../../src/shared/services/autoPingModels.js");
+    const raw = "Bearer sk-abcdefghijklmnopqrstuvwxyz123456 model_not_found";
+    expect(sanitizeAutoPingErrorText(raw)).not.toContain("sk-");
+    const record = buildAutoPingLastResult({
+      ok: false,
+      model: "gpt-6-luna",
+      requestedModel: "gpt-5.6-luna",
+      errorMessage: raw,
+    });
+    expect(record.errorMessage).not.toMatch(/sk-[A-Za-z0-9_-]{8,}/);
   });
 });
 

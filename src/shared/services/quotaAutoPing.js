@@ -13,6 +13,9 @@ import { QUOTA_AUTOPING_CONFIG } from "@/shared/constants/config";
 import { unlockConnectionIfQuotaRecovered } from "@/shared/services/quotaRoutingUnlock.js";
 import { getDuePingSlot, normalizePingSchedule } from "@/shared/services/quotaPingSchedule";
 import {
+  buildAutoPingLastResult,
+  getDefaultAutoPingModel,
+  isAutoPingAuthFailure,
   providerAliasForAutoPing,
   resolveEffectiveAutoPingModel,
 } from "@/shared/services/autoPingModels.js";
@@ -164,9 +167,15 @@ async function sendClaudePing(connection, providerConfig, proxyOptions, deps, pr
   if (!res.ok) {
     const { status, snippet } = await readHttpErrorSnippet(res);
     console.warn(`[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=${status} ${snippet}`);
-    return false;
+    return {
+      ok: false,
+      status,
+      errorCode: snippet,
+      errorMessage: snippet,
+      authFailure: isAutoPingAuthFailure(status),
+    };
   }
-  return true;
+  return { ok: true, status: 200 };
 }
 
 function buildCodexPingInput(text) {
@@ -282,18 +291,92 @@ async function sendCodexPing(connection, providerConfig, proxyOptions, deps, pro
     const { status, snippet } = await readHttpErrorSnippet(response);
     console.warn(`[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=${status} ${snippet}`);
     try { await response.body?.cancel?.(); } catch { /* noop */ }
-    return false;
+    return {
+      ok: false,
+      status,
+      errorCode: snippet,
+      errorMessage: snippet,
+      authFailure: isAutoPingAuthFailure(status),
+    };
   }
 
   // Codex only starts the 5h window after the streaming response completes.
   const drained = await drainCodexPingStream(response);
   if (!drained.ok) {
+    const snippet = drained.snippet || "sse_error";
     console.warn(
-      `[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=200 ${drained.snippet || "sse_error"}`,
+      `[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=200 ${snippet}`,
     );
-    return false;
+    return {
+      ok: false,
+      status: 200,
+      errorCode: snippet,
+      errorMessage: snippet,
+      authFailure: false,
+    };
   }
-  return true;
+  return { ok: true, status: 200 };
+}
+
+async function runPingAttempt(handler, connection, providerConfig, proxyOptions, deps, provider, model) {
+  const configWithModel = { ...providerConfig, pingModel: model };
+  return handler.sendPing(connection, configWithModel, proxyOptions, deps, provider);
+}
+
+async function runPingWithDefaultFallback({
+  handler,
+  connection,
+  providerConfig,
+  proxyOptions,
+  deps,
+  provider,
+  requestedModel,
+  defaultModel,
+}) {
+  const primary = await runPingAttempt(handler, connection, providerConfig, proxyOptions, deps, provider, requestedModel);
+  if (primary.ok) {
+    return {
+      outcome: primary,
+      modelUsed: requestedModel,
+      requestedModel,
+      fallbackUsed: false,
+    };
+  }
+
+  if (primary.authFailure || requestedModel === defaultModel) {
+    return {
+      outcome: primary,
+      modelUsed: requestedModel,
+      requestedModel,
+      fallbackUsed: false,
+    };
+  }
+
+  console.warn(
+    `[AutoPing] ${provider}:${connection.id}: retrying ping with default model ${defaultModel} after ${requestedModel} failed`,
+  );
+  const fallback = await runPingAttempt(handler, connection, providerConfig, proxyOptions, deps, provider, defaultModel);
+  if (fallback.ok) {
+    console.log(`[AutoPing] ${provider}:${connection.id}: default fallback model ${defaultModel} succeeded`);
+    return {
+      outcome: fallback,
+      modelUsed: defaultModel,
+      requestedModel,
+      fallbackUsed: true,
+      primaryFailure: primary,
+    };
+  }
+
+  console.warn(
+    `[AutoPing] ${provider}:${connection.id}: default fallback model ${defaultModel} failed status=${fallback.status} ${fallback.errorCode || fallback.errorMessage}`,
+  );
+  return {
+    outcome: fallback,
+    modelUsed: defaultModel,
+    requestedModel,
+    fallbackUsed: false,
+    primaryFailure: primary,
+  };
 }
 
 function shouldSkipAfterFailure(state, key, nowMs = Date.now()) {
@@ -378,26 +461,59 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
     console.warn(`[AutoPing] ${provider}:${connection.id}: no eligible auto-ping model, skipping ping`);
     return;
   }
-  const configWithModel = { ...providerConfig, pingModel };
+  const defaultModel = getDefaultAutoPingModel(provider);
+  const run = await runPingWithDefaultFallback({
+    handler,
+    connection,
+    providerConfig,
+    proxyOptions,
+    deps,
+    provider,
+    requestedModel: pingModel,
+    defaultModel,
+  });
+  const pingedAt = new Date().toISOString();
+  let errorCode;
+  let errorMessage;
+  if (run.outcome.ok && run.fallbackUsed && run.primaryFailure) {
+    errorCode = run.primaryFailure.errorCode;
+    errorMessage = run.primaryFailure.errorMessage;
+  } else if (!run.outcome.ok) {
+    const src = run.primaryFailure || run.outcome;
+    errorCode = src?.errorCode;
+    errorMessage = src?.errorMessage || run.outcome.errorMessage;
+  }
+  const autoPingLastResult = buildAutoPingLastResult({
+    at: pingedAt,
+    ok: run.outcome.ok,
+    model: run.modelUsed,
+    requestedModel: run.requestedModel,
+    fallbackUsed: run.fallbackUsed,
+    status: run.outcome.ok && run.fallbackUsed ? run.primaryFailure?.status : run.outcome.status,
+    errorCode,
+    errorMessage,
+  });
 
-  const ok = await handler.sendPing(connection, configWithModel, proxyOptions, deps, provider);
-  if (!ok) {
-    // Do not mark reset/slot as pinged unless upstream accepted the tiny request.
+  if (!run.outcome.ok) {
     state.failureCache[key] = Date.now();
+    await deps.updateProviderConnection(connection.id, {
+      autoPingLastResult,
+      updatedAt: pingedAt,
+    });
     console.warn(`[AutoPing] ${provider}:${connection.id}: ping failed (${slotPending ? `slot ${dueSlot.key}` : `reset ${resetAt}`})`);
     return;
   }
 
   if (catchingUpReset) state.resetCache[key] = quota.resetAt;
   delete state.failureCache[key];
-  const pingedAt = new Date().toISOString();
   await deps.updateProviderConnection(connection.id, {
     ...(resetAt ? { lastPingedResetAt: resetAt, lastPingedResetKey: resetKey } : {}),
     ...(slotPending ? { lastPingedSlotKey: dueSlot.key } : {}),
     lastPingAt: pingedAt,
+    autoPingLastResult,
     updatedAt: pingedAt,
   });
-  console.log(`[AutoPing] ${provider}:${connection.id}: ping sent (${slotPending ? `slot ${dueSlot.key}` : `reset ${resetAt}`})`);
+  console.log(`[AutoPing] ${provider}:${connection.id}: ping sent (${slotPending ? `slot ${dueSlot.key}` : `reset ${resetAt}`})${run.fallbackUsed ? " via default fallback" : ""}`);
 }
 
 function createDefaultDeps() {
