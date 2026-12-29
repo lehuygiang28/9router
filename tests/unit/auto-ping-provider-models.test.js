@@ -52,8 +52,11 @@ describe("autoPingModels (registry defaults)", () => {
     expect(resolveEffectiveAutoPingModel("claude", settings).effective).toBe("claude-haiku-4-5-20251001");
   });
 
-  it("falls back to default when saved model is disabled or missing", async () => {
-    const { resolveEffectiveAutoPingModel } = await import("../../src/shared/services/autoPingModels.js");
+  it("falls back when saved model is missing or disabled without using disabled ids", async () => {
+    const {
+      resolveEffectiveAutoPingModel,
+      listAutoPingModelOptions,
+    } = await import("../../src/shared/services/autoPingModels.js");
     const warnings = [];
     const settings = { autoPingModels: { codex: "gpt-removed-model" } };
     const fallback = resolveEffectiveAutoPingModel("codex", settings, {
@@ -63,11 +66,23 @@ describe("autoPingModels (registry defaults)", () => {
     expect(fallback.usedFallback).toBe(true);
     expect(warnings.length).toBeGreaterThan(0);
 
-    const disabled = resolveEffectiveAutoPingModel("codex", {
+    const alternate = listAutoPingModelOptions("codex", ["gpt-6-luna"])[0]?.id;
+    expect(alternate).toBeTruthy();
+    expect(alternate).not.toBe("gpt-6-luna");
+
+    const savedDefaultDisabled = resolveEffectiveAutoPingModel("codex", {
       autoPingModels: { codex: "gpt-6-luna" },
     }, { disabledIds: ["gpt-6-luna"], warn: () => {} });
-    expect(disabled.effective).toBe("gpt-6-luna");
-    expect(disabled.usedFallback).toBe(true);
+    expect(savedDefaultDisabled.effective).toBe(alternate);
+    expect(savedDefaultDisabled.effective).not.toBe("gpt-6-luna");
+    expect(savedDefaultDisabled.usedFallback).toBe(true);
+
+    const noOverrideDisabledDefault = resolveEffectiveAutoPingModel("codex", {}, {
+      disabledIds: ["gpt-6-luna"],
+      warn: () => {},
+    });
+    expect(noOverrideDisabledDefault.effective).toBe(alternate);
+    expect(noOverrideDisabledDefault.usedFallback).toBe(true);
   });
 });
 

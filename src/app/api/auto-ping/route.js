@@ -1,3 +1,4 @@
+// Auth: non-public /api/* routes require dashboard JWT (see src/dashboardGuard.js).
 import { NextResponse } from "next/server";
 import { getSettings, patchAutoPingModel } from "@/lib/db/repos/settingsRepo.js";
 import { getDisabledModels } from "@/lib/disabledModelsDb.js";

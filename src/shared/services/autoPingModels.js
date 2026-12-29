@@ -82,9 +82,24 @@ export function getSelectedAutoPingModel(settings, providerId) {
   return trimmed || null;
 }
 
+function isEnabledPingModel(providerId, modelId, disabled) {
+  return isSafeAutoPingKey(modelId)
+    && modelBelongsToProvider(providerId, modelId)
+    && !disabled.has(modelId);
+}
+
+/** First eligible candidate, else first registry option (both respect disabled list). */
+function resolveEligiblePingModel(providerId, candidates, disabled) {
+  for (const modelId of candidates) {
+    if (modelId && isEnabledPingModel(providerId, modelId, disabled)) return modelId;
+  }
+  const options = listAutoPingModelOptions(providerId, disabled);
+  return options[0]?.id ?? null;
+}
+
 /**
  * Resolve model used for the next ping. Logs via optional warn fn when falling back.
- * @returns {{ selected: string|null, effective: string, default: string, usedFallback: boolean }}
+ * @returns {{ selected: string|null, effective: string|null, default: string, usedFallback: boolean }}
  */
 export function resolveEffectiveAutoPingModel(providerId, settings, options = {}) {
   const warn = options.warn || (() => {});
@@ -94,17 +109,30 @@ export function resolveEffectiveAutoPingModel(providerId, settings, options = {}
   const selected = getSelectedAutoPingModel(settings, providerId);
 
   if (!selected) {
-    return { selected: null, effective: defaultModel, default: defaultModel, usedFallback: false };
+    const effective = resolveEligiblePingModel(providerId, [defaultModel], disabled);
+    if (defaultModel && !effective) {
+      warn(`[AutoPing] ${providerId}: default auto-ping model "${defaultModel}" is unavailable`);
+    } else if (defaultModel && effective !== defaultModel) {
+      warn(`[AutoPing] ${providerId}: default auto-ping model "${defaultModel}" is disabled, using "${effective}"`);
+    }
+    return {
+      selected: null,
+      effective,
+      default: defaultModel,
+      usedFallback: Boolean(defaultModel && effective && effective !== defaultModel),
+    };
   }
 
   if (!isSafeAutoPingKey(selected)) {
-    warn(`[AutoPing] ${providerId}: invalid saved auto-ping model key, using default ${defaultModel}`);
-    return { selected, effective: defaultModel, default: defaultModel, usedFallback: true };
+    warn(`[AutoPing] ${providerId}: invalid saved auto-ping model key, resolving alternate`);
+    const effective = resolveEligiblePingModel(providerId, [defaultModel], disabled);
+    return { selected, effective, default: defaultModel, usedFallback: true };
   }
 
-  if (!modelBelongsToProvider(providerId, selected) || disabled.has(selected)) {
-    warn(`[AutoPing] ${providerId}: saved auto-ping model "${selected}" is unavailable, using default ${defaultModel}`);
-    return { selected, effective: defaultModel, default: defaultModel, usedFallback: true };
+  if (!isEnabledPingModel(providerId, selected, disabled)) {
+    warn(`[AutoPing] ${providerId}: saved auto-ping model "${selected}" is unavailable, resolving alternate`);
+    const effective = resolveEligiblePingModel(providerId, [selected, defaultModel], disabled);
+    return { selected, effective, default: defaultModel, usedFallback: true };
   }
 
   return { selected, effective: selected, default: defaultModel, usedFallback: false };

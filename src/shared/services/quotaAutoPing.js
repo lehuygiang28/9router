@@ -374,6 +374,10 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
     warn: console.warn,
     disabledIds,
   });
+  if (!pingModel) {
+    console.warn(`[AutoPing] ${provider}:${connection.id}: no eligible auto-ping model, skipping ping`);
+    return;
+  }
   const configWithModel = { ...providerConfig, pingModel };
 
   const ok = await handler.sendPing(connection, configWithModel, proxyOptions, deps, provider);
