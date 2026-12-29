@@ -12,6 +12,14 @@ import { refreshAndUpdateCredentials } from "@/app/api/usage/[connectionId]/rout
 import { QUOTA_AUTOPING_CONFIG } from "@/shared/constants/config";
 import { unlockConnectionIfQuotaRecovered } from "@/shared/services/quotaRoutingUnlock.js";
 import { getDuePingSlot, normalizePingSchedule } from "@/shared/services/quotaPingSchedule";
+import {
+  buildAutoPingLastResult,
+  getDefaultAutoPingModel,
+  isAutoPingAuthFailure,
+  providerAliasForAutoPing,
+  resolveEffectiveAutoPingModel,
+} from "@/shared/services/autoPingModels.js";
+import { getDisabledModels } from "@/lib/disabledModelsDb.js";
 
 const C = QUOTA_AUTOPING_CONFIG;
 const CLAUDE_PING_URL = "https://api.anthropic.com/v1/messages?beta=true";
@@ -110,7 +118,39 @@ function buildProxyOptions(cfg) {
   };
 }
 
-async function sendClaudePing(connection, providerConfig, proxyOptions, deps) {
+function shortUpstreamErrorSnippet(body) {
+  if (!body || typeof body !== "object") return "upstream_error";
+  const err = body.error && typeof body.error === "object" ? body.error : body;
+  const code = err.code || err.type;
+  if (typeof code === "string" && code.trim()) return code.trim().slice(0, 120);
+  const message = err.message;
+  if (typeof message === "string" && message.trim()) return message.trim().slice(0, 120);
+  return "upstream_error";
+}
+
+async function readHttpErrorSnippet(response) {
+  const status = response?.status ?? 0;
+  try {
+    if (typeof response?.json === "function") {
+      const body = await response.json();
+      return { status, snippet: shortUpstreamErrorSnippet(body) };
+    }
+    if (typeof response?.text === "function") {
+      const text = await response.text();
+      try {
+        return { status, snippet: shortUpstreamErrorSnippet(JSON.parse(text)) };
+      } catch {
+        return { status, snippet: "upstream_error" };
+      }
+    }
+  } catch {
+    /* noop */
+  }
+  return { status, snippet: "upstream_error" };
+}
+
+async function sendClaudePing(connection, providerConfig, proxyOptions, deps, providerId) {
+  const model = providerConfig.pingModel;
   const res = await deps.proxyAwareFetch(CLAUDE_PING_URL, {
     method: "POST",
     headers: {
@@ -119,12 +159,23 @@ async function sendClaudePing(connection, providerConfig, proxyOptions, deps) {
       "content-type": "application/json",
     },
     body: JSON.stringify({
-      model: providerConfig.pingModel,
+      model,
       max_tokens: providerConfig.pingMaxTokens,
       messages: [{ role: "user", content: providerConfig.pingText }],
     }),
   }, proxyOptions);
-  return res.ok;
+  if (!res.ok) {
+    const { status, snippet } = await readHttpErrorSnippet(res);
+    console.warn(`[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=${status} ${snippet}`);
+    return {
+      ok: false,
+      status,
+      errorCode: snippet,
+      errorMessage: snippet,
+      authFailure: isAutoPingAuthFailure(status),
+    };
+  }
+  return { ok: true, status: 200 };
 }
 
 function buildCodexPingInput(text) {
@@ -135,29 +186,88 @@ function buildCodexPingInput(text) {
   }];
 }
 
-async function drainResponseBody(response) {
-  if (typeof response?.text === "function") {
-    await response.text();
-    return;
+function extractCodexSseError(payload, eventType) {
+  if (!payload || typeof payload !== "object") return null;
+  if (eventType === "response.failed") return payload.response?.error || payload.error || payload;
+  if (eventType === "error" || payload.type === "error") return payload.error || payload;
+  return payload.error || null;
+}
+
+function codexSseErrorSnippet(errorBody) {
+  if (!errorBody) return "sse_error";
+  return shortUpstreamErrorSnippet(
+    typeof errorBody === "object" ? { error: errorBody } : { error: { message: String(errorBody) } },
+  );
+}
+
+function classifyCodexPingSseFrame(frame) {
+  const lines = frame.split("\n");
+  const dataLines = lines.filter((line) => line.startsWith("data:"));
+  if (!dataLines.length) return { ok: true };
+  const data = dataLines.map((line) => line.slice(5).trimStart()).join("\n");
+  if (!data.trim()) return { ok: true };
+  let payload;
+  try {
+    payload = JSON.parse(data);
+  } catch {
+    return { ok: true };
+  }
+  const eventType = lines.find((line) => line.startsWith("event:"))?.slice(6).trim() || payload?.type || "";
+  const errorBody = extractCodexSseError(payload, eventType);
+  if (errorBody || eventType === "error" || eventType === "response.failed") {
+    return { ok: false, snippet: codexSseErrorSnippet(errorBody) };
+  }
+  return { ok: true };
+}
+
+async function drainCodexPingStream(response) {
+  const reader = response?.body?.getReader?.();
+  if (!reader) {
+    if (typeof response?.text === "function") {
+      const text = await response.text();
+      if (!text) return { ok: true };
+      const frames = text.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n\n");
+      for (const frame of frames) {
+        const verdict = classifyCodexPingSseFrame(frame);
+        if (!verdict.ok) return verdict;
+      }
+      return { ok: true };
+    }
+    return { ok: true };
   }
 
-  const reader = response?.body?.getReader?.();
-  if (!reader) return;
-
+  const decoder = new TextDecoder();
+  let pending = "";
   try {
     while (true) {
-      const { done } = await reader.read();
-      if (done) return;
+      const { done, value } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      const parts = pending.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n\n");
+      pending = parts.pop() || "";
+      for (const frame of parts) {
+        const verdict = classifyCodexPingSseFrame(frame);
+        if (!verdict.ok) {
+          try { await reader.cancel(); } catch { /* noop */ }
+          return verdict;
+        }
+      }
     }
+    if (pending.trim()) {
+      const verdict = classifyCodexPingSseFrame(pending);
+      if (!verdict.ok) return verdict;
+    }
+    return { ok: true };
   } finally {
     reader.releaseLock?.();
   }
 }
 
-async function sendCodexPing(connection, providerConfig, proxyOptions, deps) {
+async function sendCodexPing(connection, providerConfig, proxyOptions, deps, providerId) {
+  const model = providerConfig.pingModel;
   const executor = deps.getExecutor("codex");
   const { response } = await executor.execute({
-    model: providerConfig.pingModel,
+    model,
     stream: true,
     credentials: {
       accessToken: connection.accessToken,
@@ -167,7 +277,7 @@ async function sendCodexPing(connection, providerConfig, proxyOptions, deps) {
     proxyOptions,
     log: console,
     body: {
-      model: providerConfig.pingModel,
+      model,
       input: buildCodexPingInput(providerConfig.pingText),
       instructions: providerConfig.pingInstructions,
       reasoning: providerConfig.pingReasoningEffort
@@ -178,13 +288,95 @@ async function sendCodexPing(connection, providerConfig, proxyOptions, deps) {
     },
   });
   if (!response.ok) {
+    const { status, snippet } = await readHttpErrorSnippet(response);
+    console.warn(`[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=${status} ${snippet}`);
     try { await response.body?.cancel?.(); } catch { /* noop */ }
-    return false;
+    return {
+      ok: false,
+      status,
+      errorCode: snippet,
+      errorMessage: snippet,
+      authFailure: isAutoPingAuthFailure(status),
+    };
   }
 
   // Codex only starts the 5h window after the streaming response completes.
-  await drainResponseBody(response);
-  return true;
+  const drained = await drainCodexPingStream(response);
+  if (!drained.ok) {
+    const snippet = drained.snippet || "sse_error";
+    console.warn(
+      `[AutoPing] ${providerId}:${connection.id}: ping failed model=${model} status=200 ${snippet}`,
+    );
+    return {
+      ok: false,
+      status: 200,
+      errorCode: snippet,
+      errorMessage: snippet,
+      authFailure: false,
+    };
+  }
+  return { ok: true, status: 200 };
+}
+
+async function runPingAttempt(handler, connection, providerConfig, proxyOptions, deps, provider, model) {
+  const configWithModel = { ...providerConfig, pingModel: model };
+  return handler.sendPing(connection, configWithModel, proxyOptions, deps, provider);
+}
+
+async function runPingWithDefaultFallback({
+  handler,
+  connection,
+  providerConfig,
+  proxyOptions,
+  deps,
+  provider,
+  requestedModel,
+  defaultModel,
+}) {
+  const primary = await runPingAttempt(handler, connection, providerConfig, proxyOptions, deps, provider, requestedModel);
+  if (primary.ok) {
+    return {
+      outcome: primary,
+      modelUsed: requestedModel,
+      requestedModel,
+      fallbackUsed: false,
+    };
+  }
+
+  if (primary.authFailure || requestedModel === defaultModel) {
+    return {
+      outcome: primary,
+      modelUsed: requestedModel,
+      requestedModel,
+      fallbackUsed: false,
+    };
+  }
+
+  console.warn(
+    `[AutoPing] ${provider}:${connection.id}: retrying ping with default model ${defaultModel} after ${requestedModel} failed`,
+  );
+  const fallback = await runPingAttempt(handler, connection, providerConfig, proxyOptions, deps, provider, defaultModel);
+  if (fallback.ok) {
+    console.log(`[AutoPing] ${provider}:${connection.id}: default fallback model ${defaultModel} succeeded`);
+    return {
+      outcome: fallback,
+      modelUsed: defaultModel,
+      requestedModel,
+      fallbackUsed: true,
+      primaryFailure: primary,
+    };
+  }
+
+  console.warn(
+    `[AutoPing] ${provider}:${connection.id}: default fallback model ${defaultModel} failed status=${fallback.status} ${fallback.errorCode || fallback.errorMessage}`,
+  );
+  return {
+    outcome: fallback,
+    modelUsed: defaultModel,
+    requestedModel,
+    fallbackUsed: false,
+    primaryFailure: primary,
+  };
 }
 
 function shouldSkipAfterFailure(state, key, nowMs = Date.now()) {
@@ -192,7 +384,7 @@ function shouldSkipAfterFailure(state, key, nowMs = Date.now()) {
   return failedAt && nowMs - failedAt < C.failureCooldownMs;
 }
 
-async function pingConnection(conn, provider, providerConfig, handler, deps, state = g, schedule = null, reactive = true) {
+async function pingConnection(conn, provider, providerConfig, handler, deps, state = g, schedule = null, reactive = true, settings = null, disabledIds = []) {
   const key = cacheKey(provider, conn.id);
 
   // resetAt is stable for time-based windows; Codex polls every tick because inactive windows slide forward.
@@ -261,24 +453,67 @@ async function pingConnection(conn, provider, providerConfig, handler, deps, sta
   // the failure cooldown delays its retry rather than discarding the cycle.
   const catchingUpReset = resetAt !== quota?.resetAt;
   if (catchingUpReset) state.resetCache[key] = resetAt;
-  const ok = await handler.sendPing(connection, providerConfig, proxyOptions, deps);
-  if (!ok) {
-    // Do not mark reset/slot as pinged unless upstream accepted the tiny request.
+  const { effective: pingModel } = resolveEffectiveAutoPingModel(provider, settings || {}, {
+    warn: console.warn,
+    disabledIds,
+  });
+  if (!pingModel) {
+    console.warn(`[AutoPing] ${provider}:${connection.id}: no eligible auto-ping model, skipping ping`);
+    return;
+  }
+  const defaultModel = getDefaultAutoPingModel(provider);
+  const run = await runPingWithDefaultFallback({
+    handler,
+    connection,
+    providerConfig,
+    proxyOptions,
+    deps,
+    provider,
+    requestedModel: pingModel,
+    defaultModel,
+  });
+  const pingedAt = new Date().toISOString();
+  let errorCode;
+  let errorMessage;
+  if (run.outcome.ok && run.fallbackUsed && run.primaryFailure) {
+    errorCode = run.primaryFailure.errorCode;
+    errorMessage = run.primaryFailure.errorMessage;
+  } else if (!run.outcome.ok) {
+    const src = run.primaryFailure || run.outcome;
+    errorCode = src?.errorCode;
+    errorMessage = src?.errorMessage || run.outcome.errorMessage;
+  }
+  const autoPingLastResult = buildAutoPingLastResult({
+    at: pingedAt,
+    ok: run.outcome.ok,
+    model: run.modelUsed,
+    requestedModel: run.requestedModel,
+    fallbackUsed: run.fallbackUsed,
+    status: run.outcome.ok && run.fallbackUsed ? run.primaryFailure?.status : run.outcome.status,
+    errorCode,
+    errorMessage,
+  });
+
+  if (!run.outcome.ok) {
     state.failureCache[key] = Date.now();
+    await deps.updateProviderConnection(connection.id, {
+      autoPingLastResult,
+      updatedAt: pingedAt,
+    });
     console.warn(`[AutoPing] ${provider}:${connection.id}: ping failed (${slotPending ? `slot ${dueSlot.key}` : `reset ${resetAt}`})`);
     return;
   }
 
   if (catchingUpReset) state.resetCache[key] = quota.resetAt;
   delete state.failureCache[key];
-  const pingedAt = new Date().toISOString();
   await deps.updateProviderConnection(connection.id, {
     ...(resetAt ? { lastPingedResetAt: resetAt, lastPingedResetKey: resetKey } : {}),
     ...(slotPending ? { lastPingedSlotKey: dueSlot.key } : {}),
     lastPingAt: pingedAt,
+    autoPingLastResult,
     updatedAt: pingedAt,
   });
-  console.log(`[AutoPing] ${provider}:${connection.id}: ping sent (${slotPending ? `slot ${dueSlot.key}` : `reset ${resetAt}`})`);
+  console.log(`[AutoPing] ${provider}:${connection.id}: ping sent (${slotPending ? `slot ${dueSlot.key}` : `reset ${resetAt}`})${run.fallbackUsed ? " via default fallback" : ""}`);
 }
 
 function createDefaultDeps() {
@@ -298,6 +533,12 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
   state.running = true;
   try {
     const settings = await deps.getSettings();
+    let disabledByAlias = {};
+    try {
+      disabledByAlias = await getDisabledModels();
+    } catch {
+      disabledByAlias = {};
+    }
 
     for (const [provider, providerConfig] of Object.entries(C.providers)) {
       const handler = providerHandlers[provider];
@@ -318,7 +559,8 @@ export async function runQuotaAutoPingTick(deps = createDefaultDeps(), state = g
         try {
           const schedule = getConnectionSchedule(settings, providerConfig, conn.id);
           const reactive = enabledMap[conn.id] === true;
-          await pingConnection(conn, provider, providerConfig, handler, deps, state, schedule, reactive);
+          const disabledIds = disabledByAlias[providerAliasForAutoPing(provider)] || [];
+          await pingConnection(conn, provider, providerConfig, handler, deps, state, schedule, reactive, settings, disabledIds);
         } catch (e) {
           state.failureCache[cacheKey(provider, conn.id)] = Date.now();
           console.warn(`[AutoPing] ${provider}:${conn.id}: ${e.message}`);

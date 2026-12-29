@@ -26,17 +26,34 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
       : hasLegacyProxy
         ? `Legacy: ${connection.providerSpecificData?.connectionProxyUrl}`
         : "";
+  const autoPingLastIssue = (() => {
+    const result = connection.autoPingLastResult;
+    if (!result || typeof result !== "object") return null;
+    if (result.ok && result.fallbackUsed) {
+      return {
+        tone: "fallback",
+        line: `Last ping fell back to ${result.model || "default"} after ${result.requestedModel || "selected model"} failed.`,
+      };
+    }
+    if (!result.ok) {
+      const err = result.errorMessage || result.errorCode || "ping failed";
+      return { tone: "failed", line: `Last auto-ping failed: ${err}` };
+    }
+    return null;
+  })();
+
   const autoPingTooltip = (() => {
     if (!autoPing) return "";
     const activeModes = [];
     if (autoPing.reactiveOn) activeModes.push("On reset");
     if (autoPing.scheduleOn) activeModes.push(`Scheduled (${autoPing.scheduleSummary || "active"})`);
-    if (activeModes.length > 0) {
-      return `Auto-ping active: ${activeModes.join(" + ")}. Click to configure.`;
-    }
-    return autoPing.provider === "codex"
-      ? "Auto-starts the next 5h Codex window after reset or on schedule. Click to configure."
-      : "Auto-starts a new window on quota reset or fixed schedule. Click to configure.";
+    const base = activeModes.length > 0
+      ? `Auto-ping active: ${activeModes.join(" + ")}. Click to configure.`
+      : autoPing.provider === "codex"
+        ? "Auto-starts the next 5h Codex window after reset or on schedule. Click to configure."
+        : "Auto-starts a new window on quota reset or fixed schedule. Click to configure.";
+    if (autoPingLastIssue) return `${autoPingLastIssue.line} ${base}`;
+    return base;
   })();
 
   let maskedProxyUrl = "";
@@ -313,8 +330,16 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
             <Tooltip text={autoPingTooltip}>
               <button
                 onClick={autoPing.onConfigure}
-                className={`flex w-full flex-col items-center rounded px-1.5 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${autoPing.isActive ? "text-primary" : "text-text-muted hover:text-primary"}`}
+                className={`relative flex w-full flex-col items-center rounded px-1.5 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${autoPing.isActive ? "text-primary" : "text-text-muted hover:text-primary"}`}
               >
+                {autoPingLastIssue && (
+                  <span
+                    className={`absolute right-1 top-1 h-2 w-2 rounded-full ${
+                      autoPingLastIssue.tone === "fallback" ? "bg-amber-500" : "bg-red-500"
+                    }`}
+                    aria-hidden="true"
+                  />
+                )}
                 <span className="material-symbols-outlined text-[18px]">bolt</span>
                 <span className="text-[10px] leading-tight whitespace-nowrap">Auto-ping</span>
               </button>
@@ -353,6 +378,16 @@ ConnectionRow.propTypes = {
     lastError: PropTypes.string,
     priority: PropTypes.number,
     globalPriority: PropTypes.number,
+    autoPingLastResult: PropTypes.shape({
+      at: PropTypes.string,
+      ok: PropTypes.bool,
+      model: PropTypes.string,
+      requestedModel: PropTypes.string,
+      fallbackUsed: PropTypes.bool,
+      status: PropTypes.number,
+      errorCode: PropTypes.string,
+      errorMessage: PropTypes.string,
+    }),
   }).isRequired,
   proxyPools: PropTypes.arrayOf(PropTypes.shape({
     id: PropTypes.string,

@@ -26,6 +26,7 @@ import BulkImportCodexModal from "./BulkImportCodexModal";
 import BulkImportGrokCliModal from "./BulkImportGrokCliModal";
 import CustomConfigCard from "./CustomConfigCard";
 import SystemPromptCard from "./SystemPromptCard";
+import AutoPingCard from "./AutoPingCard";
 import AutoPingScheduleModal from "./AutoPingScheduleModal";
 import WebLoginButton, { WEB_LOGIN_PROVIDERS } from "../components/WebLoginButton.js";
 import MinimaxLeaseButton from "../components/MinimaxLeaseButton.js";
@@ -1869,6 +1870,8 @@ export default function ProviderDetailPage() {
 
       {/* Per-provider user overrides (custom headers / connect timeout) */}
       <CustomConfigCard providerId={providerId} forceVisible={isCompatible} />
+
+      <AutoPingCard providerId={providerId} />
 
       <SystemPromptCard providerId={providerId} modelIds={systemPromptModelIds} />
 

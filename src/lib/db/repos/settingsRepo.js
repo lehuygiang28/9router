@@ -1,6 +1,16 @@
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
+// SQLite adapter transactions use SAVEPOINTs without reentrancy; serialize settings
+// read-merge-write so concurrent patches cannot nest and lose updates.
+let settingsWriteQueue = Promise.resolve();
+
+function enqueueSettingsWrite(task) {
+  const run = settingsWriteQueue.then(task, task);
+  settingsWriteQueue = run.catch(() => {});
+  return run;
+}
+
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
 const DEFAULT_HEADROOM_URL = process.env.HEADROOM_URL || "http://localhost:8787";
 
@@ -114,7 +124,35 @@ export async function getSettings() {
 
 // Atomic read-merge-write inside transaction (prevents losing concurrent updates)
 /** Atomically upsert or delete one provider's header override (avoids lost concurrent writes). */
+/** Atomically set or clear one auto-ping model (null/empty removes the provider key). */
+export async function patchAutoPingModel(providerId, modelId) {
+  return enqueueSettingsWrite(async () => {
+    const db = await getAdapter();
+    let next;
+    await db.transaction(async () => {
+      const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+      const current = row ? parseJson(row.data, {}) : {};
+      const autoPingModels = { ...(current.autoPingModels || {}) };
+      const trimmed = typeof modelId === "string" ? modelId.trim() : "";
+      if (!trimmed) delete autoPingModels[providerId];
+      else autoPingModels[providerId] = trimmed;
+      next = Object.keys(autoPingModels).length
+        ? { ...current, autoPingModels }
+        : (() => {
+          const { autoPingModels: _removed, ...rest } = current;
+          return rest;
+        })();
+      await db.run(
+        `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+        [stringifyJson(next)],
+      );
+    });
+    return mergeWithDefaults(next);
+  });
+}
+
 export async function patchProviderOverride(providerId, override) {
+  return enqueueSettingsWrite(async () => {
   const db = await getAdapter();
   let next;
   await db.transaction(async () => {
@@ -130,6 +168,7 @@ export async function patchProviderOverride(providerId, override) {
     );
   });
   return mergeWithDefaults(next);
+  });
 }
 
 const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -247,6 +286,7 @@ export async function patchScopedPrompt(patch) {
   }
   const normalized = parsePatchScopedMessages({ messages, prompt });
 
+  return enqueueSettingsWrite(async () => {
   const db = await getAdapter();
   let next;
   await db.transaction(async () => {
@@ -301,9 +341,11 @@ export async function patchScopedPrompt(patch) {
     );
   });
   return mergeWithDefaults(next);
+  });
 }
 
 export async function updateSettings(updates) {
+  return enqueueSettingsWrite(async () => {
   const db = await getAdapter();
   let next;
   await db.transaction(async () => {
@@ -325,6 +367,7 @@ export async function updateSettings(updates) {
     } catch {}
   }
   return mergeWithDefaults(next);
+  });
 }
 
 export async function isCloudEnabled() {
