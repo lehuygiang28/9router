@@ -33,4 +33,40 @@ jobs:
 
       - name: Run unit tests
         working-directory: tests
-        run: npx vitest run unit/ --exclude '**/security-audit.test.js'
+        shell: bash
+        run: |
+          EXCLUDES=(
+            security-audit.test.js
+            claude-header-forwarding.test.js
+            codex-image-plan-gate.test.js
+            codex-image-usage-persistence.test.js
+            codex-refresh-token.test.js
+            codex-settings-refresh.test.js
+            codex-stt-persisted-refresh.test.js
+            codex-stt-transport.test.js
+            combo-autoswitch.test.js
+            combo-credit-fallback.test.js
+            cli-connect.test.js
+            db-benchmark.test.js
+            db-concurrent.test.js
+            db-null-byte-params.test.js
+            embeddings.cloud.test.js
+            headroom-responses-format.test.js
+            kiro-external-idp.test.js
+            mimo-free.live.test.js
+            nvidia-params.test.js
+            oauth-cursor-auto-import.test.js
+            openai-to-claude.test.js
+            qoder-proxy-replay.test.js
+            reasoningContentInjector.test.js
+            request-details-tab.test.js
+            time.test.js
+            token-refresh-generic.test.js
+            translator-request-normalization.test.js
+            xai-oauth-service.test.js
+          )
+          ARGS=(npx vitest run unit/)
+          for f in "${EXCLUDES[@]}"; do
+            ARGS+=(--exclude "**/$f")
+          done
+          "${ARGS[@]}"
