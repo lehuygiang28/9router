@@ -60,12 +60,37 @@ describe("stripUntrustedBypassHeaders", () => {
     stripUntrustedBypassHeaders(req, { isLoopbackProxy: true, viaProxy: false });
     expect(req.headers["x-9r-cli-token"]).toBe("local-cli");
   });
+
+  it("strips framework bypass headers even on direct loopback", () => {
+    const req = {
+      headers: {
+        "x-9r-cli-token": "local-cli",
+        "x-prerender-revalidate": "preview-id",
+        "x-middleware-subrequest": "middleware",
+      },
+    };
+    stripUntrustedBypassHeaders(req, { isLoopbackProxy: true, viaProxy: false });
+    expect(req.headers["x-9r-cli-token"]).toBe("local-cli");
+    expect(req.headers["x-prerender-revalidate"]).toBeUndefined();
+    expect(req.headers["x-middleware-subrequest"]).toBeUndefined();
+  });
 });
 
 describe("custom-server integration", () => {
   it("passes a loopback CLI token only when bypass stripping is installed", async () => {
     expect(typeof stripUntrustedBypassHeaders).toBe("function");
     const headers = await fetchHeaders({ "x-9r-cli-token": "local-cli" });
+    expect(headers["x-9r-cli-token"]).toBe("local-cli");
+  });
+
+  it("strips prerender bypass headers on a direct loopback connection", async () => {
+    const headers = await fetchHeaders({
+      "x-prerender-revalidate": "preview-id",
+      "x-middleware-subrequest": "middleware",
+      "x-9r-cli-token": "local-cli",
+    });
+    expect(headers["x-prerender-revalidate"]).toBeUndefined();
+    expect(headers["x-middleware-subrequest"]).toBeUndefined();
     expect(headers["x-9r-cli-token"]).toBe("local-cli");
   });
 
