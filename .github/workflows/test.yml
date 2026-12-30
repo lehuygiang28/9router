@@ -47,6 +47,7 @@ jobs:
             combo-autoswitch.test.js
             combo-credit-fallback.test.js
             cli-connect.test.js
+            devin-cli-executor.test.js
             db-benchmark.test.js
             db-concurrent.test.js
             db-null-byte-params.test.js
