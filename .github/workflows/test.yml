@@ -1,0 +1,36 @@
+name: Unit tests
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  vitest:
+    name: vitest (tests/unit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            tests/package.json
+
+      - name: Install dashboard dependencies
+        run: npm install
+
+      - name: Install vitest runner
+        working-directory: tests
+        run: npm install vitest@4.1.12 @electric-sql/pglite@0.3.15 --legacy-peer-deps
+
+      - name: Run unit tests
+        working-directory: tests
+        run: npx vitest run unit/ --exclude '**/security-audit.test.js'
