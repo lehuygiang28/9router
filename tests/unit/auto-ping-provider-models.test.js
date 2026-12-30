@@ -442,6 +442,10 @@ describe("auto-ping status rollup and records", () => {
   });
 });
 
+vi.mock("@/lib/auth/apiRouteAuth", () => ({
+  requireProtectedDashboardApi: vi.fn().mockResolvedValue(null),
+}));
+
 describe("settings route autoPingModels guard", () => {
   it("rejects direct autoPingModels writes", async () => {
     const { PATCH } = await import("@/app/api/settings/route.js");
