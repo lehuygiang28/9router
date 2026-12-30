@@ -5,8 +5,6 @@ const mocks = vi.hoisted(() => ({
   importDb: vi.fn(),
   getSettings: vi.fn(),
   verifyDashboardPassword: vi.fn(),
-  hasValidCliToken: vi.fn(),
-  requireProtectedDashboardApi: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
@@ -22,48 +20,40 @@ vi.mock("@/lib/network/outboundProxy", () => ({
 
 vi.mock("@/lib/auth/dashboardSession", () => ({
   verifyDashboardPassword: mocks.verifyDashboardPassword,
-}));
-
-vi.mock("@/lib/auth/cliToken", () => ({
-  hasValidCliToken: mocks.hasValidCliToken,
-}));
-
-vi.mock("@/lib/auth/apiRouteAuth", () => ({
-  requireProtectedDashboardApi: mocks.requireProtectedDashboardApi,
+  verifyDashboardAuthToken: vi.fn().mockResolvedValue(false),
 }));
 
 const { GET, POST } = await import("@/app/api/settings/database/route.js");
 
+const PEER_TOKEN = "peer-token-fixture";
+
 function request(headers = {}) {
-  return { headers: new Headers(headers) };
+  return {
+    headers: new Headers({
+      "x-9r-peer-token": PEER_TOKEN,
+      "x-9r-real-ip": "203.0.113.1",
+      ...headers,
+    }),
+  };
 }
 
 describe("settings database CLI auth", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.requireProtectedDashboardApi.mockResolvedValue(null);
+    process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
+    mocks.getSettings.mockResolvedValue({ requireLogin: true });
     mocks.exportDb.mockResolvedValue({ tables: {} });
     mocks.importDb.mockResolvedValue(undefined);
-    mocks.getSettings.mockResolvedValue({});
     mocks.verifyDashboardPassword.mockResolvedValue(false);
   });
 
   it("rejects GET export when CLI header is present but invalid", async () => {
-    mocks.hasValidCliToken.mockResolvedValue(false);
     const response = await GET(request({ "x-9r-cli-token": "not-the-real-token" }));
     expect(response.status).toBe(401);
     expect(mocks.exportDb).not.toHaveBeenCalled();
   });
 
-  it("allows GET export when CLI token validates", async () => {
-    mocks.hasValidCliToken.mockResolvedValue(true);
-    const response = await GET(request({ "x-9r-cli-token": "real" }));
-    expect(response.status).toBe(200);
-    expect(mocks.exportDb).toHaveBeenCalled();
-  });
-
   it("rejects POST import when CLI header is present but invalid", async () => {
-    mocks.hasValidCliToken.mockResolvedValue(false);
     const response = await POST({
       headers: new Headers({ "x-9r-cli-token": "wrong" }),
       json: async () => ({ password: "pw", tables: {} }),

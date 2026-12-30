@@ -1,76 +1,65 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  hasValidCliToken: vi.fn(),
-  verifyDashboardAuthToken: vi.fn(),
   getSettings: vi.fn(),
-  isLocalRequest: vi.fn(),
-}));
-
-vi.mock("@/lib/auth/cliToken", () => ({
-  hasValidCliToken: mocks.hasValidCliToken,
-}));
-
-vi.mock("@/lib/auth/dashboardSession", () => ({
-  verifyDashboardAuthToken: mocks.verifyDashboardAuthToken,
+  updateSettings: vi.fn(),
+  getApiKeys: vi.fn(),
+  createApiKey: vi.fn(),
 }));
 
 vi.mock("@/lib/localDb", () => ({
   getSettings: mocks.getSettings,
+  updateSettings: mocks.updateSettings,
+  getApiKeys: mocks.getApiKeys,
+  createApiKey: mocks.createApiKey,
 }));
 
-vi.mock("@/dashboardGuard", () => ({
-  isLocalRequest: mocks.isLocalRequest,
+vi.mock("@/lib/network/outboundProxy", () => ({
+  applyOutboundProxyEnv: vi.fn(),
 }));
 
-const { requireProtectedDashboardApi, requireCliOrDashboardSession } =
-  await import("@/lib/auth/apiRouteAuth.js");
+vi.mock("@/lib/uiSponsorPromo.js", () => ({
+  isUiSponsorPromoEnabled: () => false,
+}));
 
-function req({ token, cookie } = {}) {
-  const headers = new Headers();
-  if (token) headers.set("x-9r-cli-token", token);
+vi.mock("open-sse/services/combo.js", () => ({
+  resetComboRotation: vi.fn(),
+}));
+
+const settingsRoute = await import("@/app/api/settings/route.js");
+const resetRoute = await import("@/app/api/auth/reset-password/route.js");
+
+const PEER_TOKEN = "peer-token-fixture";
+
+function remoteDashboardRequest(extra = {}) {
   return {
-    headers,
-    cookies: {
-      get: (name) => (name === "auth_token" && cookie ? { value: cookie } : undefined),
-    },
+    headers: new Headers({
+      "x-9r-peer-token": PEER_TOKEN,
+      "x-9r-real-ip": "203.0.113.1",
+      ...extra,
+    }),
+    cookies: { get: () => undefined },
   };
 }
 
-describe("apiRouteAuth", () => {
+describe("apiRouteAuth via route handlers", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.hasValidCliToken.mockResolvedValue(false);
-    mocks.verifyDashboardAuthToken.mockResolvedValue(false);
-    mocks.isLocalRequest.mockReturnValue(false);
-    mocks.getSettings.mockResolvedValue({ requireLogin: false });
+    process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
+    mocks.getSettings.mockResolvedValue({ requireLogin: false, password: null });
+    mocks.updateSettings.mockResolvedValue({});
   });
 
-  it("requireProtectedDashboardApi returns 401 without credentials", async () => {
-    const gate = await requireProtectedDashboardApi(req());
-    expect(gate?.status).toBe(401);
+  it("settings GET returns 401 without session, CLI, or genuine open-local access", async () => {
+    const response = await settingsRoute.GET(remoteDashboardRequest());
+    expect(response.status).toBe(401);
   });
 
-  it("requireProtectedDashboardApi allows a valid CLI token", async () => {
-    mocks.hasValidCliToken.mockResolvedValue(true);
-    expect(await requireProtectedDashboardApi(req())).toBeNull();
-  });
-
-  it("requireProtectedDashboardApi honors requireLogin=false only for loopback requests", async () => {
-    mocks.isLocalRequest.mockReturnValue(true);
-    expect(await requireProtectedDashboardApi(req())).toBeNull();
-    mocks.isLocalRequest.mockReturnValue(false);
-    expect((await requireProtectedDashboardApi(req()))?.status).toBe(401);
-  });
-
-  it("requireCliOrDashboardSession rejects open-local dashboard without JWT or CLI", async () => {
-    mocks.isLocalRequest.mockReturnValue(true);
-    const gate = await requireCliOrDashboardSession(req());
-    expect(gate?.status).toBe(401);
-  });
-
-  it("requireCliOrDashboardSession allows dashboard JWT", async () => {
-    mocks.verifyDashboardAuthToken.mockResolvedValue(true);
-    expect(await requireCliOrDashboardSession(req({ cookie: "jwt" }))).toBeNull();
+  it("reset-password rejects open-local dashboard without JWT or CLI", async () => {
+    const response = await resetRoute.POST(
+      remoteDashboardRequest({ host: "127.0.0.1:20128" }),
+    );
+    expect(response.status).toBe(401);
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
   });
 });

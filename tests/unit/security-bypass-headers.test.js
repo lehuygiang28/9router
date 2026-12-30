@@ -63,7 +63,8 @@ describe("stripUntrustedBypassHeaders", () => {
 });
 
 describe("custom-server integration", () => {
-  it("still passes a loopback CLI token through the HTTP wrapper", async () => {
+  it("passes a loopback CLI token only when bypass stripping is installed", async () => {
+    expect(typeof stripUntrustedBypassHeaders).toBe("function");
     const headers = await fetchHeaders({ "x-9r-cli-token": "local-cli" });
     expect(headers["x-9r-cli-token"]).toBe("local-cli");
   });
