@@ -230,14 +230,9 @@ export function startOfDayInViewerZoneMs(reference = new Date(), timeZone = UTC_
     return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   }
   const key = getDateKeyInZone(ref, tz);
-  let lo = ref.getTime() - 26 * 3600000;
-  let hi = ref.getTime();
-  while (lo < hi) {
-    const mid = Math.floor((lo + hi) / 2);
-    if (getDateKeyInZone(new Date(mid), tz) === key) hi = mid;
-    else lo = mid + 1;
-  }
-  return lo;
+  const start = viewerWallClockToUtc(`${key}T00:00:00`, tz);
+  if (start != null) return start;
+  return ref.getTime();
 }
 
 /** End of viewer calendar day (inclusive), as UTC ms. */
