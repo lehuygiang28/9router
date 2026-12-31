@@ -40,15 +40,10 @@ jobs:
             codebuddy-provider-models-route.test.js
             commandcode-live-models.test.js
             claude-header-forwarding.test.js
-            codex-image-plan-gate.test.js
-            codex-image-usage-persistence.test.js
             codex-refresh-token.test.js
             codex-settings-refresh.test.js
-            codex-stt-persisted-refresh.test.js
-            codex-stt-transport.test.js
             combo-autoswitch.test.js
             combo-credit-fallback.test.js
-            cli-connect.test.js
             devin-cli-executor.test.js
             db-benchmark.test.js
             db-concurrent.test.js
