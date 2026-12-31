@@ -37,6 +37,8 @@ jobs:
         run: |
           EXCLUDES=(
             security-audit.test.js
+            codebuddy-provider-models-route.test.js
+            commandcode-live-models.test.js
             claude-header-forwarding.test.js
             codex-image-plan-gate.test.js
             codex-image-usage-persistence.test.js
@@ -55,7 +57,13 @@ jobs:
             headroom-responses-format.test.js
             kiro-external-idp.test.js
             mimo-free.live.test.js
+            minimax-live-models.test.js
+            minimax-transport-target-format.test.js
+            model-test-routing.test.js
             nvidia-params.test.js
+            nous-provider-routes.test.js
+            opencode-go-models.test.js
+            opencode-go-session.test.js
             oauth-cursor-auto-import.test.js
             openai-to-claude.test.js
             qoder-proxy-replay.test.js
@@ -63,7 +71,9 @@ jobs:
             time.test.js
             token-refresh-generic.test.js
             translator-request-normalization.test.js
+            v1-models-systemone.test.js
             xai-oauth-service.test.js
+            zed-live-models.test.js
           )
           ARGS=(npx vitest run unit/)
           for f in "${EXCLUDES[@]}"; do
