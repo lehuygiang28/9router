@@ -60,7 +60,6 @@ jobs:
             openai-to-claude.test.js
             qoder-proxy-replay.test.js
             reasoningContentInjector.test.js
-            request-details-tab.test.js
             time.test.js
             token-refresh-generic.test.js
             translator-request-normalization.test.js

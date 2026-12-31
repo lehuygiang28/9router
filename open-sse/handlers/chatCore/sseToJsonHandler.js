@@ -8,7 +8,8 @@ import { openAICompletionToClaudeMessage } from "../../translator/concerns/claud
 import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
-import { extractReasoningText, extractResponsesReasoningItem, clientRequestedReasoning } from "../../translator/concerns/reasoning.js";
+import { responsesToolCalls } from "../../translator/index.js";
+import { extractReasoningText, extractResponsesReasoningItem, clientRequestedReasoning, liftReasoningAliases } from "../../translator/concerns/reasoning.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
 const isResponsesProvider = (p) => PROVIDERS[p]?.format === FORMATS.OPENAI_RESPONSES;
@@ -20,6 +21,19 @@ function jsonResponseHeaders(providerResponse, providerOverrides) {
     "Content-Type": "application/json",
     "Access-Control-Allow-Origin": "*",
   });
+}
+
+// Keep OpenCode Free reasoning alongside visible text, including vendor aliases.
+export function normalizeChatReasoning(response, provider) {
+  if (!Array.isArray(response?.choices)) return;
+  for (const choice of response.choices) {
+    if (!choice?.message) continue;
+    if (provider === "opencode") {
+      choice.message = liftReasoningAliases(choice.message);
+    } else if (choice.message.reasoning_content && choice.message.content) {
+      delete choice.message.reasoning_content;
+    }
+  }
 }
 
 function textFromResponsesMessageItem(item) {
@@ -47,21 +61,7 @@ function pickAssistantMessageForChatCompletion(output) {
   return { msgItem: last, textContent: textFromResponsesMessageItem(last) };
 }
 
-/**
- * Convert an OpenAI Chat Completions JSON body into the Responses API shape.
- * Inlined here (not imported from nonStreamingHandler.js) to avoid a circular
- * import. Mirrors openAICompletionToResponses in nonStreamingHandler.js.
- */
-function extractCustomToolInput(argumentsValue) {
-  const argumentsText = typeof argumentsValue === "string" ? argumentsValue : JSON.stringify(argumentsValue || {});
-  try {
-    const parsed = JSON.parse(argumentsText);
-    if (parsed && typeof parsed === "object" && typeof parsed.input === "string") return parsed.input;
-  } catch { /* raw freeform input */ }
-  return argumentsText;
-}
-
-function chatCompletionToResponses(responseBody, customToolNames = null) {
+function chatCompletionToResponses(responseBody, customToolNames, toolNameMap) {
   const choice = responseBody?.choices?.[0];
   if (!choice) return responseBody;
 
@@ -85,19 +85,7 @@ function chatCompletionToResponses(responseBody, customToolNames = null) {
     });
   }
 
-  for (const tc of message.tool_calls || []) {
-    const fn = tc.function || {};
-    const custom = customToolNames?.has(fn.name);
-    output.push({
-      type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
-      id: `${custom ? "ctc" : "fc"}_${tc.id || ""}`,
-      call_id: tc.id || "",
-      name: fn.name || "",
-      ...(custom
-        ? { input: extractCustomToolInput(fn.arguments) }
-        : { arguments: typeof fn.arguments === "string" ? fn.arguments : JSON.stringify(fn.arguments || {}) }),
-    });
-  }
+  output.push(...responsesToolCalls(message.tool_calls, customToolNames, toolNameMap));
 
   const usage = responseBody.usage || {};
   return {
@@ -195,12 +183,16 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
  * Handle case: provider forced streaming but client wants JSON.
  * Supports both Codex/Responses API SSE and standard Chat Completions SSE.
  */
-export async function handleForcedSSEToJson({ providerResponse, sourceFormat, targetFormat, provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, customToolNames, toolNameMap, trackDone, appendLog, reqTag, log, providerOverrides }) {
+export async function handleForcedSSEToJson(options) {
+  const { providerResponse, provider } = options;
   const contentType = providerResponse.headers.get("content-type") || "";
   const isSSE = contentType.includes("text/event-stream") || (contentType === "" && isResponsesProvider(provider));
   if (!isSSE) return null; // not handled here
 
-  trackDone();
+  return readForcedSSE(options).finally(options.trackDone);
+}
+
+async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, customToolNames, toolNameMap, appendLog, reqTag, log, providerOverrides }) {
 
   const ctx = {
     provider, model, connectionId,
@@ -368,17 +360,7 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
     // a 90%-cached request from a cheap one without this.
     if (usage && Object.keys(usage).length > 0) parsed.usage = usage;
 
-    // Strip reasoning_content only when content is non-empty.
-    // When content is empty (e.g. thinking models that used all tokens for reasoning),
-    // reasoning_content is the only useful output and must be preserved.
-    // Previously this was unconditional, which broke Qwen3.5, Claude extended thinking, etc.
-    if (parsed?.choices) {
-      for (const choice of parsed.choices) {
-        if (choice?.message?.reasoning_content && choice.message.content) {
-          delete choice.message.reasoning_content;
-        }
-      }
-    }
+    normalizeChatReasoning(parsed, provider);
 
     // A Responses-format client (e.g. Codex) forced this provider to stream,
     // but wants JSON back. parseSSEToOpenAIResponse yields a Chat Completions
@@ -387,12 +369,12 @@ export async function handleForcedSSEToJson({ providerResponse, sourceFormat, ta
     // nonStreamingHandler.js) to avoid a circular import: nonStreamingHandler
     // already imports parseSSEToOpenAIResponse from this module.
     const responsePayload = sourceFormat === FORMATS.OPENAI_RESPONSES
-      ? chatCompletionToResponses(parsed, customToolNames)
+      ? chatCompletionToResponses(parsed, customToolNames, toolNameMap)
       : sourceFormat === FORMATS.CLAUDE
         ? openAICompletionToClaudeMessage(parsed)
-        : parsed;
+        : restoreToolNames(parsed, toolNameMap);
 
-    return { success: true, response: new Response(JSON.stringify(restoreToolNames(responsePayload, toolNameMap)), { headers: jsonResponseHeaders(providerResponse, providerOverrides) }) };
+    return { success: true, response: new Response(JSON.stringify(responsePayload), { headers: jsonResponseHeaders(providerResponse, providerOverrides) }) };
   } catch (err) {
     console.error("[ChatCore] Chat Completions SSE→JSON failed:", err);
     return createErrorResult(HTTP_STATUS.BAD_GATEWAY, "Failed to convert streaming response to JSON");

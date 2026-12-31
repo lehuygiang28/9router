@@ -1,7 +1,10 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Card, Button, Input } from "@/shared/components";
+import Card from "@/shared/components/Card";
+import Button from "@/shared/components/Button";
+import Input from "@/shared/components/Input";
+import LanguageSwitcher from "@/shared/components/LanguageSwitcher";
 
 export default function LoginPage() {
   const [password, setPassword] = useState("");
@@ -151,12 +154,6 @@ export default function LoginPage() {
 
   return (
     <div className="min-h-dvh flex items-center justify-center bg-bg lg-stage lg-app-shell p-4 relative overflow-hidden">
-      {/* Liquid ambient light */}
-      <div className="lg-ambient" aria-hidden="true">
-        <span className="lg-blob lg-blob-1" />
-        <span className="lg-blob lg-blob-2" />
-        <span className="lg-blob lg-blob-3" />
-      </div>
       <div className="relative z-10 w-full max-w-md">
         <div className="text-center mb-8">
           <h1 className="text-3xl font-bold text-primary mb-2">9Router</h1>
@@ -269,6 +266,7 @@ export default function LoginPage() {
           </div>
           )}
         </Card>
+        <LanguageSwitcher className="mt-4 flex justify-center" />
       </div>
     </div>
   );
