@@ -1,4 +1,7 @@
+import { readProviderCatalogs } from "@/lib/db/repos/connectionsRepo.js";
+import { activeCatalogProviders, catalogModelsByProvider } from "@/shared/utils/selectableModels";
 import { NextResponse } from "next/server";
+import { requireDashboardApiAccess } from "@/dashboardGuard";
 import {
   getProviderConnections,
   createProviderConnection,
@@ -6,8 +9,7 @@ import {
   getProviderNodes,
   getProxyPoolById,
 } from "@/models";
-import { APIKEY_PROVIDERS } from "@/shared/constants/config";
-import { AI_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
+import { AI_PROVIDERS, APIKEY_PROVIDERS, FREE_TIER_PROVIDERS, WEB_COOKIE_PROVIDERS, isOpenAICompatibleProvider, isAnthropicCompatibleProvider, isCustomEmbeddingProvider } from "@/shared/constants/providers";
 import { normalizeProviderId, normalizeProviderSpecificData } from "@/lib/providerNormalization";
 import { toProviderConnectionResponse } from "@/lib/providerConnectionResponse";
 
@@ -48,8 +50,10 @@ async function normalizeProxyPoolId(proxyPoolId) {
 }
 
 // GET /api/providers - List all connections
-export async function GET() {
+export async function GET(request) {
   try {
+    const denied = await requireDashboardApiAccess(request);
+    if (denied) return denied;
     const connections = await getProviderConnections();
 
     // Build nodeNameMap for compatible providers (id → name)
@@ -73,6 +77,10 @@ export async function GET() {
       };
     });
 
+    if (request?.url && new URL(request.url).searchParams.get("include") === "models") {
+      const catalogs = await readProviderCatalogs(activeCatalogProviders(connections));
+      return NextResponse.json({ connections: safeConnections, liveModels: catalogModelsByProvider(catalogs) });
+    }
     return NextResponse.json({ connections: safeConnections });
   } catch (error) {
     console.log("Error fetching providers:", error);
@@ -83,6 +91,8 @@ export async function GET() {
 // POST /api/providers - Create new connection (API Key only, OAuth via separate flow)
 export async function POST(request) {
   try {
+    const denied = await requireDashboardApiAccess(request);
+    if (denied) return denied;
     const body = await request.json();
     const provider = normalizeProviderId(body.provider);
     const { apiKey, name, displayName, priority, globalPriority, defaultModel, testStatus } = body;

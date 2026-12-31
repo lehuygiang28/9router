@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  getComboModels: vi.fn(),
   getComboRoute: vi.fn(),
   getModelInfo: vi.fn(),
   getSettings: vi.fn(),
@@ -20,6 +21,7 @@ vi.mock("open-sse/index.js", () => ({}));
 vi.mock("@/lib/localDb", () => ({ getSettings: mocks.getSettings }));
 vi.mock("@/sse/services/model.js", () => ({
   getModelInfo: mocks.getModelInfo,
+  getComboModels: mocks.getComboModels,
   getComboRoute: mocks.getComboRoute,
 }));
 vi.mock("@/sse/services/auth.js", () => ({
@@ -93,9 +95,14 @@ describe("Combo attribution in chat handler and chatCore", () => {
     mocks.checkAndRefreshToken.mockImplementation(async (_p, creds) => creds);
     mocks.handleChatCore.mockResolvedValue({ success: true, response: new Response("ok", { status: 200 }) });
     mocks.saveRequestUsage.mockResolvedValue(undefined);
+    mocks.getComboModels.mockResolvedValue(null);
+    mocks.getComboRoute.mockResolvedValue(null);
   });
 
   it("attributes top-level combo name to clientRawRequest.combo", async () => {
+    mocks.getComboModels.mockImplementation(async (name) =>
+      name === "coding-fast" ? ["openai/gpt-4o"] : null,
+    );
     mocks.getComboRoute.mockImplementation(async (name) =>
       name === "coding-fast" ? { models: ["openai/gpt-4o"] } : null,
     );
@@ -111,6 +118,11 @@ describe("Combo attribution in chat handler and chatCore", () => {
   });
 
   it("preserves outer combo name for nested combos", async () => {
+    mocks.getComboModels.mockImplementation(async (name) => {
+      if (name === "outer-combo") return ["inner-combo"];
+      if (name === "inner-combo") return ["openai/gpt-4o"];
+      return null;
+    });
     mocks.getComboRoute.mockImplementation(async (name) => {
       if (name === "outer-combo") return { models: ["inner-combo"] };
       if (name === "inner-combo") return { models: ["openai/gpt-4o"] };
@@ -136,6 +148,9 @@ describe("Combo attribution in chat handler and chatCore", () => {
         "fusion-combo": { fallbackStrategy: "fusion", judgeModel: "anthropic/claude-sonnet" },
       },
     });
+    mocks.getComboModels.mockImplementation(async (name) =>
+      name === "fusion-combo" ? ["openai/gpt-4o"] : null,
+    );
     mocks.getComboRoute.mockImplementation(async (name) =>
       name === "fusion-combo" ? { models: ["openai/gpt-4o"] } : null,
     );
@@ -156,6 +171,7 @@ describe("Combo attribution in chat handler and chatCore", () => {
   });
 
   it("does not set combo on direct model requests", async () => {
+    mocks.getComboModels.mockResolvedValue(null);
     mocks.getComboRoute.mockResolvedValue(null);
     mocks.getModelInfo.mockResolvedValue({ provider: "openai", model: "gpt-4o" });
 
@@ -166,6 +182,7 @@ describe("Combo attribution in chat handler and chatCore", () => {
   });
 
   it("does not tag capacity-adapter direct models as combos", async () => {
+    mocks.getComboModels.mockResolvedValue(null);
     mocks.getComboRoute.mockResolvedValue(null);
     mocks.augmentModelsWithCapacityAdapter.mockReturnValue(["openai/gpt-4o-mini", "openai/gpt-4o"]);
     mocks.getModelInfo.mockImplementation(async (m) => {

@@ -6,8 +6,9 @@ import { MIGRATIONS, latestVersion } from "./migrations/index.js";
 import { getMetaSync, setMetaSync } from "./helpers/metaStore.js";
 import { makeBackupDir, backupFile, backupDbLite, pruneOldBackups } from "./backup.js";
 import { getAppVersion } from "./version.js";
-import { stringifyJson, parseJson } from "./helpers/jsonCol.js";
+import { parseJson, stringifyJson } from "./helpers/jsonCol.js";
 import { parseModelWeights } from "open-sse/services/comboWeights.js";
+import { preserveLegacyOidcIssuer, withoutPasswordInputs } from "./repos/settingsRepo.js";
 
 // Marker file: prevents re-importing legacy JSON when user wipes data.sqlite.
 const MIGRATED_MARKER = path.join(DB_DIR, ".migrated-from-json");
@@ -215,6 +216,22 @@ async function importLegacyDetails(adapter, data) {
   }
 }
 
+async function cleanPasswordInputs(adapter) {
+  const exists = await adapter.get(
+    `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'`,
+  );
+  if (!exists) return;
+  const changed = await adapter.transaction(async () => {
+    const row = await adapter.get(`SELECT data FROM settings WHERE id = 1`);
+    const settings = parseJson(row?.data);
+    const clean = withoutPasswordInputs(settings);
+    if (clean === settings) return false;
+    await adapter.run(`UPDATE settings SET data = ? WHERE id = 1`, [stringifyJson(clean)]);
+    return true;
+  });
+  if (changed) adapter.flushSync?.();
+}
+
 // ─── Main entry ──────────────────────────────────────────────────────────
 
 /** One-time bump for installs that persisted the old 5 KB observability payload cap. */
@@ -238,7 +255,11 @@ async function bumpLegacyObservabilityMaxJsonSize(adapter) {
 export async function runMigrationOnce(adapter) {
   if (_migratedAdapters.has(adapter)) return;
   _migratedAdapters.add(adapter);
+  await runMigrations(adapter);
+  await preserveLegacyOidcIssuer(adapter);
+}
 
+async function runMigrations(adapter) {
   // Capture freshness BEFORE migrations stamp _meta (otherwise we'd misclassify
   // a brand-new DB as non-fresh once schemaVersion is written).
   const fresh = await isFreshDb(adapter);
@@ -270,6 +291,7 @@ export async function runMigrationOnce(adapter) {
 
   // 2. Additive sync (auto add missing columns/indexes declared in TABLES)
   await syncSchemaFromTables(adapter);
+  await cleanPasswordInputs(adapter);
 
   // Stamp the schema version we just reached so future boots skip re-backup.
   await setMetaSync(adapter, "backupSchemaVersion", SCHEMA_VERSION);
@@ -285,7 +307,16 @@ export async function runMigrationOnce(adapter) {
   if (fresh && hasLegacy && !alreadyImported) {
     const t0 = Date.now();
     const backupDir = makeBackupDir("migrate-from-json");
-    for (const f of Object.values(LEGACY_FILES)) backupFile(f, backupDir);
+    const clean = withoutPasswordInputs(legacyMain?.settings);
+    const scrubbed = clean !== legacyMain?.settings;
+    if (scrubbed) legacyMain.settings = clean;
+    for (const f of Object.values(LEGACY_FILES)) {
+      if (scrubbed && f === LEGACY_FILES.main) {
+        fs.writeFileSync(path.join(backupDir, path.basename(f)), stringifyJson(legacyMain), { flag: "wx", mode: 0o600 });
+      } else {
+        backupFile(f, backupDir);
+      }
+    }
 
     try {
       await adapter.transaction(async () => {

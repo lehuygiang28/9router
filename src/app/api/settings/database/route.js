@@ -3,6 +3,7 @@ import { exportDb, getSettings, importDb } from "@/lib/localDb";
 import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { verifyDashboardPassword } from "@/lib/auth/dashboardSession";
 import { hasValidCliToken } from "@/lib/auth/cliToken";
+import { hasValidDashboardToken } from "@/dashboardGuard";
 import { requireProtectedDashboardApi } from "@/lib/auth/apiRouteAuth";
 
 const PASSWORD_HEADER = "x-9r-password";
@@ -12,8 +13,11 @@ export async function GET(request) {
     const gate = await requireProtectedDashboardApi(request);
     if (gate) return gate;
 
-    const cliAuthed = await hasValidCliToken(request);
-    if (!cliAuthed && !(await verifyDashboardPassword(request.headers.get(PASSWORD_HEADER)))) {
+    const cli = await hasValidCliToken(request);
+    if (!cli && !(await hasValidDashboardToken(request))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    if (!cli && !(await verifyDashboardPassword(request.headers.get(PASSWORD_HEADER)))) {
       return NextResponse.json({ error: "Invalid password" }, { status: 401 });
     }
     const payload = await exportDb();
@@ -29,9 +33,12 @@ export async function POST(request) {
     const gate = await requireProtectedDashboardApi(request);
     if (gate) return gate;
 
+    const cli = await hasValidCliToken(request);
+    if (!cli && !(await hasValidDashboardToken(request))) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
     const { password, ...payload } = await request.json();
-    const cliAuthed = await hasValidCliToken(request);
-    if (!cliAuthed && !(await verifyDashboardPassword(password))) {
+    if (!cli && !(await verifyDashboardPassword(password))) {
       return NextResponse.json({ error: "Invalid password" }, { status: 401 });
     }
     await importDb(payload);

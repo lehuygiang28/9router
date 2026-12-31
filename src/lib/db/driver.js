@@ -117,7 +117,8 @@ async function initAdapter() {
   if (!adapter) adapter = await trySqlJs();
   if (!adapter) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
 
-  adapter = withNullByteSafeParams(promisifyAdapter(adapter));
+  adapter = withNullByteSafeParams(adapter);
+  adapter = promisifyAdapter(adapter);
 
   if (!state.logged) {
     console.log(`[DB] Driver: ${adapter.driver} | file: ${DATA_FILE}`);
@@ -138,22 +139,30 @@ export function promisifyAdapter(inner) {
   async function all(sql, params) { return inner.all(sql, params); }
   async function exec(sql) { return inner.exec(sql); }
 
+  // Async transaction callbacks can await; without a queue, SAVEPOINT txs interleave
+  // across parallel callers and lose the exclusion sync `db.transaction(() => …)` had.
+  let txTail = Promise.resolve();
   async function transaction(fn) {
-    const sp = `sp_${Math.random().toString(36).slice(2)}`;
-    inner.exec(`SAVEPOINT ${sp}`);
-    try {
-      const result = await fn();
-      inner.exec(`RELEASE ${sp}`);
-      return result;
-    } catch (e) {
-      try { inner.exec(`ROLLBACK TO ${sp}`); inner.exec(`RELEASE ${sp}`); } catch {}
-      throw e;
-    }
+    const run = async () => {
+      const sp = `sp_${Math.random().toString(36).slice(2)}`;
+      inner.exec(`SAVEPOINT ${sp}`);
+      try {
+        const result = await fn();
+        inner.exec(`RELEASE ${sp}`);
+        return result;
+      } catch (e) {
+        try { inner.exec(`ROLLBACK TO ${sp}`); inner.exec(`RELEASE ${sp}`); } catch {}
+        throw e;
+      }
+    };
+    const job = txTail.then(run, run);
+    txTail = job.catch(() => {});
+    return job;
   }
 
   return {
     driver: inner.driver,
-    raw: inner.raw,
+    raw: inner,
     async: true,
     run,
     get,

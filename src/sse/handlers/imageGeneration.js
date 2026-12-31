@@ -6,7 +6,7 @@ import {
   isValidApiKey,
 } from "../services/auth.js";
 import { getSettings } from "@/lib/localDb";
-import { getModelInfo, getComboRoute } from "../services/model.js";
+import { getModelInfo, getComboModels } from "../services/model.js";
 import { getKeyAccessContext, enforceKeyAccess } from "../services/keyAccess.js";
 import { handleImageGenerationCore } from "open-sse/handlers/imageGenerationCore.js";
 import { getImageAdapter } from "open-sse/handlers/imageProviders/index.js";
@@ -22,26 +22,6 @@ const IMAGE_ENDPOINT = "/v1/images/generations";
 
 // Providers that don't require credentials (noAuth)
 const NO_AUTH_PROVIDERS = new Set(["sdwebui", "comfyui", "veoaifree-web"]);
-
-function recordImageRequestUsage({ provider, model, connectionId, apiKey, endpoint, usage }) {
-  if (!usage || typeof usage !== "object") return;
-  const promptTokens = usage.prompt_tokens;
-  const completionTokens = usage.completion_tokens;
-  if (!Number.isSafeInteger(promptTokens) || promptTokens < 0 ||
-      !Number.isSafeInteger(completionTokens) || completionTokens < 0) {
-    return;
-  }
-
-  saveRequestUsage({
-    provider,
-    model,
-    connectionId: connectionId || undefined,
-    apiKey: apiKey || undefined,
-    endpoint: endpoint || null,
-    tokens: usage,
-    status: "success",
-  }).catch(() => {});
-}
 
 /**
  * Handle image generation request
@@ -77,8 +57,7 @@ export async function handleImageGeneration(request) {
   if (keyAccessDenied) return keyAccessDenied;
 
   // Combo expansion: model may be a combo name → run fallback/round-robin across models
-  const comboRoute = await getComboRoute(modelStr);
-  const comboModels = comboRoute?.models;
+  const comboModels = await getComboModels(modelStr);
   if (comboModels) {
     const comboStrategies = settings.comboStrategies || {};
     const comboStrategy = comboStrategies[modelStr]?.fallbackStrategy || settings.comboStrategy || "fallback";
@@ -92,7 +71,6 @@ export async function handleImageGeneration(request) {
       comboName: modelStr,
       comboStrategy,
       comboStickyLimit,
-      modelWeights: comboRoute.modelWeights,
     });
   }
 
@@ -104,6 +82,14 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
   if (!modelInfo.provider) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid model format");
 
   const { provider, model } = modelInfo;
+  const adapter = getImageAdapter(provider);
+  if (adapter?.retiredMessage) return errorResponse(HTTP_STATUS.GONE, adapter.retiredMessage);
+
+  function recordUsage(tokens = {}, connectionId) {
+    return saveRequestUsage({
+      provider, model, connectionId, apiKey: apiKey || undefined, endpoint, tokens, status: "success",
+    }).catch(() => log.warn("IMAGE", "Failed to save image usage"));
+  }
 
   // noAuth providers — no credential needed
   if (NO_AUTH_PROVIDERS.has(provider)) {
@@ -113,6 +99,7 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
       modelInfo: { provider, model },
       credentials: null,
       binaryOutput,
+      onRequestSuccess: recordUsage,
     });
     if (result.success) {
       scheduleMediaCoreResultRecording({
@@ -155,7 +142,6 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
 
     // Skip accounts the adapter knows cannot generate images (e.g. ChatGPT Free on codex)
     // without locking them: they stay usable for chat.
-    const adapter = getImageAdapter(provider);
     if (adapter?.canUseCredentials && !adapter.canUseCredentials(refreshedCredentials)) {
       log.info("IMAGE", `[${provider}/${model}] skip connection ${credentials.connectionId.slice(0, 8)}: plan not entitled to image generation`);
       excludeConnectionIds.add(credentials.connectionId);
@@ -178,17 +164,8 @@ async function handleSingleModelImage(body, modelStr, { wantsStream, binaryOutpu
           testStatus: "active"
         });
       },
-      onUsage: (usage) => {
-        recordImageRequestUsage({
-          provider,
-          model,
-          connectionId: credentials.connectionId,
-          apiKey,
-          endpoint,
-          usage,
-        });
-      },
-      onRequestSuccess: async () => {
+      onRequestSuccess: async (tokens) => {
+        await recordUsage(tokens, credentials.connectionId);
         await clearAccountError(credentials.connectionId, credentials, model);
         // Cookies that rotate on use (Clerk `__client`) are mutated in place by
         // the executor — persist the new value so the chain does not drift.

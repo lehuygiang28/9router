@@ -217,12 +217,25 @@ async function fetchServerModels(server, cookie, tools) {
   }
 
   // Each tool's own server config; OpenCode doubles as the shared fallback, so
-  // fetch it even when opencode itself wasn't selected.
+  // fetch it even when opencode itself wasn't selected. Load it first so crush/kilo
+  // always see shared before parallel per-tool fetches (CI runs many files in parallel).
   const { TOOLS } = require("./connectTools");
   const opencodeTool = TOOLS.find((t) => t.id === "opencode");
-  const wanted = tools.filter((t) => t.route);
-  if (!wanted.includes(opencodeTool) && tools.some(needsModel)) wanted.push(opencodeTool);
+  const wantsShared = tools.some(needsModel);
+  if (wantsShared && opencodeTool) {
+    const data = await get("opencode-settings");
+    if (data) {
+      try {
+        const model = await opencodeTool.serverModel(data);
+        if (model) {
+          out.byTool.opencode = model;
+          out.shared = model;
+        }
+      } catch { /* malformed config on the server — skip */ }
+    }
+  }
 
+  const wanted = tools.filter((t) => t.route && t.id !== "opencode");
   await Promise.all(wanted.map(async (t) => {
     const data = await get(t.route);
     if (!data) return;
@@ -231,7 +244,7 @@ async function fetchServerModels(server, cookie, tools) {
       if (model) out.byTool[t.id] = model;
     } catch { /* malformed config on the server — skip this tool */ }
   }));
-  out.shared = out.byTool.opencode || null;
+  out.shared = out.byTool.opencode || out.shared || null;
   return out;
 }
 

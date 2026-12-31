@@ -1,4 +1,4 @@
-import { DashboardLayout } from "@/shared/components";
+import DashboardLayout from "@/shared/components/layouts/DashboardLayout";
 import { isUiSponsorPromoEnabled } from "@/lib/uiSponsorPromo.js";
 import { DASHBOARD_BOOTSTRAP_SCRIPT_ID } from "@/shared/settings/readDashboardBootstrap";
 

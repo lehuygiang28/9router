@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect, useCallback, useRef } from "react";
-import { Card, Button, Input, Modal, Toggle, ConfirmModal } from "@/shared/components";
+import { createPortal } from "react-dom";
+import { Card, Button, Input, Modal, Select, Toggle, ConfirmModal } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
 import { getCurrentLocale, onLocaleChange, translate } from "@/i18n/runtime";
 import {
@@ -10,10 +11,210 @@ import {
   PONYTAIL_LEVELS,
 } from "../endpoint/endpointConstants";
 
+const EMPTY_PRESET = { name: "", system: "", pairs: [] };
+const PROMPT_FIELD = "w-full rounded-lg border border-border bg-transparent p-2.5 text-sm focus:border-primary focus:outline-none";
+
+function CustomPromptPresets({ settings, onChange }) {
+  const { enabled, presets, active } = settings;
+  const [draft, setDraft] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
+  const selected = presets.find(p => p.name === active);
+  const editor = draft || EMPTY_PRESET;
+
+  const closeEditor = () => {
+    if (saving) return;
+    setActionsOpen(false);
+    setDraft(null);
+    setError("");
+  };
+
+  const persist = async (patch) => {
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch("/api/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not save preset");
+      onChange({ enabled: data.customPromptEnabled, ...data.customPromptConfig });
+      if (patch.customPromptConfig) setDraft(null);
+    } catch (err) {
+      setError(err.message || "Could not save preset");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveConfig = (name, list) => persist({ customPromptConfig: { active: name, presets: list } });
+  const edit = (changes) => {
+    setError("");
+    setDraft({ originalName: active, ...editor, ...changes });
+  };
+  const savePreset = (event) => {
+    event.preventDefault();
+    if (!draft || saving) return;
+    const { originalName, system, pairs } = draft;
+    const name = draft.name.trim();
+    if (!name) return setError("Enter a preset name");
+    if (presets.some(p => p.name !== originalName && p.name.toLowerCase() === name.toLowerCase())) {
+      return setError("Preset names must be unique");
+    }
+    if (pairs.some(pair => !pair.user.trim() || !pair.assistant.trim())) {
+      return setError("Complete both messages in each pair");
+    }
+    const preset = { name, system, pairs };
+    saveConfig(name, originalName
+      ? presets.map(p => p.name === originalName ? preset : p)
+      : [...presets, preset]);
+  };
+  const movePair = (index, offset) => {
+    const pairs = [...editor.pairs];
+    const target = index + offset;
+    [pairs[index], pairs[target]] = [pairs[target], pairs[index]];
+    edit({ pairs });
+  };
+
+  return (
+    <section className="pt-4 mt-4 border-t border-border space-y-3">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0 flex-1">
+          <p className="font-medium">Custom prompt presets</p>
+          <p className="text-sm text-text-muted">Add a system prompt and example conversations before the original messages.</p>
+        </div>
+        <Toggle checked={enabled} disabled={saving} onChange={value => persist({ customPromptEnabled: value })} />
+      </div>
+      {enabled && (
+        <div className="flex flex-wrap items-center gap-2">
+          {selected ? (
+            <>
+              <div className="flex min-w-0 basis-full items-center gap-3 sm:flex-1">
+                <label htmlFor="active-prompt-preset" className="shrink-0 text-sm text-text-muted">Active preset</label>
+                <Select
+                  id="active-prompt-preset"
+                  data-i18n-skip="true"
+                  className="min-w-0 flex-1"
+                  selectClassName="truncate"
+                  value={active}
+                  options={presets.map(p => ({ value: p.name, label: p.name }))}
+                  disabled={saving}
+                  onChange={e => saveConfig(e.target.value, presets)}
+                />
+              </div>
+              <Button size="sm" variant="secondary" icon="edit" disabled={saving}
+                onClick={() => edit(selected)}>Edit</Button>
+            </>
+          ) : (
+            <span className="text-sm text-text-muted">No presets yet</span>
+          )}
+          <Button size="sm" icon="add" disabled={saving} className="ml-auto"
+            onClick={() => edit({ ...EMPTY_PRESET, originalName: "" })}>New preset</Button>
+        </div>
+      )}
+      {!draft && error && <p role="alert" className="text-sm text-red-500">{error}</p>}
+      {draft && createPortal(confirmDelete ? (
+        <ConfirmModal isOpen title="Delete preset" confirmText="Delete" loading={saving}
+          message="Delete this preset and all its message pairs? The first remaining preset will become active."
+          onClose={() => { if (!saving) setConfirmDelete(false); }}
+          onConfirm={async () => {
+            const remaining = presets.filter(p => p.name !== active);
+            await saveConfig(remaining[0]?.name || "", remaining);
+            setConfirmDelete(false);
+          }} />
+      ) : (
+        <Modal isOpen size="xl" title={draft.originalName ? "Edit preset" : "New preset"}
+          onClose={closeEditor} closeOnOverlay={false}
+          footer={
+            <div className="flex w-full flex-wrap items-center justify-end gap-2">
+              {error && <p role="alert" className="w-full text-sm text-red-500">{error}</p>}
+              {draft.originalName && (
+                <div className="relative mr-auto"
+                  onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setActionsOpen(false); }}
+                  onKeyDown={e => {
+                    if (e.key !== "Escape" || !actionsOpen) return;
+                    e.stopPropagation();
+                    setActionsOpen(false);
+                    e.currentTarget.querySelector("button").focus();
+                  }}>
+                  <Button size="sm" variant="ghost" icon="more_horiz" disabled={saving}
+                    aria-label="Actions" title="Actions" aria-expanded={actionsOpen}
+                    onClick={e => { e.currentTarget.focus(); setActionsOpen(open => !open); }} />
+                  {actionsOpen && (
+                    <div className="lg-menu absolute bottom-full left-0 z-10 mb-2 min-w-44 rounded-xl p-1.5"
+                      onMouseDown={e => e.preventDefault()}>
+                      <Button fullWidth variant="ghost" className="justify-start" icon="content_copy"
+                        onClick={() => {
+                          setActionsOpen(false);
+                          edit({ name: `${active} (2)`, originalName: "" });
+                        }}>Duplicate</Button>
+                      <Button fullWidth variant="ghost" className="justify-start text-red-500 hover:text-red-500" icon="delete"
+                        onClick={() => { setActionsOpen(false); setConfirmDelete(true); }}>Delete preset</Button>
+                    </div>
+                  )}
+                </div>
+              )}
+              <Button size="sm" variant="ghost" onClick={closeEditor} disabled={saving}>Cancel</Button>
+              <Button type="submit" form="prompt-preset-form" size="sm" loading={saving}>
+                {draft.originalName ? "Save" : "Save and activate"}
+              </Button>
+            </div>
+          }>
+          <form id="prompt-preset-form" onSubmit={savePreset}>
+            <fieldset className="space-y-3 min-w-0" disabled={saving}>
+              <Input label="Preset name" value={editor.name} required onChange={e => edit({ name: e.target.value })} />
+              <label className="block space-y-1.5">
+                <span className="text-sm font-medium">System prompt (optional)</span>
+                <textarea id="custom-prompt" rows={3} className={PROMPT_FIELD} value={editor.system}
+                  placeholder="e.g. Prefer editing existing files over creating new ones."
+                  onChange={e => edit({ system: e.target.value })} />
+              </label>
+              {editor.pairs.map((pair, index) => (
+                <fieldset key={index} className="min-w-0 rounded-lg border border-border px-3 pb-2">
+                  <div className="flex items-center justify-between py-1.5">
+                    <span className="text-xs font-medium text-text-muted"><span>Pair</span> {index + 1}</span>
+                    <div className="flex gap-1">
+                      <Button variant="ghost" size="xs" icon="arrow_upward" aria-label="Move up" title="Move up"
+                        disabled={index === 0} onClick={() => movePair(index, -1)} />
+                      <Button variant="ghost" size="xs" icon="arrow_downward" aria-label="Move down" title="Move down"
+                        disabled={index === editor.pairs.length - 1} onClick={() => movePair(index, 1)} />
+                      <Button variant="ghost" size="xs" icon="close" aria-label="Remove pair" title="Remove pair"
+                        onClick={() => edit({ pairs: editor.pairs.filter((_, i) => i !== index) })} />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {[["user", "User"], ["assistant", "Assistant"]].map(([field, label]) => (
+                      <label key={field} className="space-y-1 text-sm font-medium">
+                        <span>{label}</span>
+                        <textarea className={`${PROMPT_FIELD} font-normal`} rows={3} value={pair[field]} required
+                          onChange={e => edit({ pairs: editor.pairs.map((p, i) => i === index ? { ...p, [field]: e.target.value } : p) })} />
+                      </label>
+                    ))}
+                  </div>
+                </fieldset>
+              ))}
+              <Button size="sm" variant="secondary" icon="add"
+                onClick={() => edit({ pairs: [...editor.pairs, { user: "", assistant: "" }] })}>Add pair</Button>
+            </fieldset>
+          </form>
+          <p className="mt-3 text-xs text-text-muted">The active preset is sent to AI providers. Do not include secrets.</p>
+        </Modal>
+      ), document.body)}
+    </section>
+  );
+}
+
 export default function TokenSaverClient() {
   const [rtkEnabled, setRtkEnabledState] = useState(true);
   const [headroomEnabled, setHeadroomEnabled] = useState(false);
-  const [headroomUrl, setHeadroomUrl] = useState("http://localhost:8787");
+  const [headroomUrl, setHeadroomUrl] = useState("");
+  const [headroomSaving, setHeadroomSaving] = useState(false);
+  const [approvalUrl, setApprovalUrl] = useState("");
+  const headroomRequest = useRef(0);
   const [headroomTimeoutMs, setHeadroomTimeoutMs] = useState(3000);
   const [headroomStatus, setHeadroomStatus] = useState({
     installed: false,
@@ -21,6 +222,7 @@ export default function TokenSaverClient() {
     python: null,
     loading: true,
   });
+  const canManageExtras = headroomStatus.local === true && !headroomStatus.loading;
   const [showHeadroomInstallModal, setShowHeadroomInstallModal] =
     useState(false);
   const [headroomActionLoading, setHeadroomActionLoading] = useState(false);
@@ -45,8 +247,7 @@ export default function TokenSaverClient() {
   const [cavemanLevel, setCavemanLevel] = useState("full");
   const [ponytailEnabled, setPonytailEnabled] = useState(false);
   const [ponytailLevel, setPonytailLevel] = useState("full");
-  const [customPromptEnabled, setCustomPromptEnabled] = useState(false);
-  const [customPrompt, setCustomPrompt] = useState("");
+  const [promptSettings, setPromptSettings] = useState(null);
   const [reaAllowEnabled, setReaAllowEnabled] = useState(false);
   const [pxpipeEnabled, setPxpipeEnabled] = useState(false);
   const [pxpipeMinChars, setPxpipeMinChars] = useState(25000);
@@ -113,27 +314,17 @@ export default function TokenSaverClient() {
     patchSetting({ cavemanEnabled: value });
   };
 
-  const handleHeadroomEnabled = (value) => {
-    const nextUrl = headroomUrl.trim() || "http://localhost:8787";
-    setHeadroomUrl(nextUrl);
-    setHeadroomEnabled(value);
-    patchSetting({ headroomEnabled: value, headroomUrl: nextUrl });
-  };
-
-  const handleHeadroomUrlBlur = async () => {
-    const next = headroomUrl.trim() || "http://localhost:8787";
-    setHeadroomUrl(next);
-    await patchSetting({ headroomUrl: next });
-    refreshHeadroomStatus();
-  };
-
   const refreshHeadroomStatus = useCallback(async () => {
+    const id = ++headroomRequest.current;
     setHeadroomStatus((s) => ({ ...s, loading: true }));
     try {
       const res = await fetch("/api/headroom/status", {
         headers: { "Cache-Control": "no-store" },
       });
       const data = await res.json();
+      if (id !== headroomRequest.current) return;
+      if (!res.ok) throw new Error(data.error || "Unable to check Headroom status");
+      setHeadroomUrl(data.url || "");
       setHeadroomStatus({ ...data, loading: false });
       if (!data?.installed) {
         setHeadroomExtras({
@@ -168,13 +359,9 @@ export default function TokenSaverClient() {
         });
         setPendingExtras([]);
       }
-    } catch {
-      setHeadroomStatus({
-        installed: false,
-        running: false,
-        python: null,
-        loading: false,
-      });
+    } catch (error) {
+      if (id !== headroomRequest.current) return;
+      setHeadroomStatus({ running: false, localUrl: false, loading: false, error: error.message });
       setHeadroomExtras({
         version: null,
         extras: { code: false, ml: false },
@@ -184,6 +371,36 @@ export default function TokenSaverClient() {
       setPendingExtras([]);
     }
   }, []);
+
+  const saveHeadroom = async (patch, approve = false) => {
+    setHeadroomActionError("");
+    setHeadroomSaving(true);
+    try {
+      const response = await fetch(approve ? "/api/headroom/status" : "/api/settings", {
+        method: approve ? "POST" : "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Unable to save Headroom settings");
+      if (!approve) setHeadroomEnabled(!!data.headroomEnabled);
+      if (approve || "headroomUrl" in patch) await refreshHeadroomStatus();
+    } catch (error) {
+      setHeadroomActionError(error.message);
+      if (approve) await refreshHeadroomStatus();
+    } finally {
+      setHeadroomSaving(false);
+    }
+  };
+
+  const handleHeadroomUrlBlur = () => {
+    const url = headroomUrl.trim();
+    if (url === (headroomStatus.url || "")) {
+      setHeadroomUrl(url);
+      return;
+    }
+    saveHeadroom({ headroomUrl: url });
+  };
 
   const handleHeadroomStart = useCallback(async () => {
     setHeadroomActionError("");
@@ -328,7 +545,7 @@ export default function TokenSaverClient() {
     if (extra === "ml") setKompress(value);
     const key = extra === "code" ? "headroomCodeAware" : "headroomKompress";
     await patchSetting({ [key]: value });
-    if (!headroomStatus.running) return;
+    if (!headroomStatus.running || !headroomStatus.local) return;
     setRestartingProxy(true);
     try {
       const res = await fetch("/api/headroom/restart", { method: "POST" });
@@ -340,7 +557,7 @@ export default function TokenSaverClient() {
     } finally {
       setRestartingProxy(false);
     }
-  }, [headroomStatus.running, refreshHeadroomStatus]);
+  }, [headroomStatus.running, headroomStatus.local, refreshHeadroomStatus]);
 
   const handleCavemanLevel = (level) => {
     setCavemanLevel(level);
@@ -355,15 +572,6 @@ export default function TokenSaverClient() {
   const handlePonytailLevel = (level) => {
     setPonytailLevel(level);
     patchSetting({ ponytailLevel: level });
-  };
-
-  const handleCustomPromptEnabled = (value) => {
-    setCustomPromptEnabled(value);
-    patchSetting({ customPromptEnabled: value });
-  };
-
-  const handleCustomPromptBlur = () => {
-    patchSetting({ customPrompt });
   };
 
   const handleReaAllowEnabled = (value) => {
@@ -439,7 +647,7 @@ export default function TokenSaverClient() {
           const data = await res.json();
           setRtkEnabledState(data.rtkEnabled !== false);
           setHeadroomEnabled(!!data.headroomEnabled);
-          setHeadroomUrl(data.headroomUrl || "http://localhost:8787");
+          setHeadroomUrl(data.headroomUrl || "");
           if (typeof data.headroomTimeoutMs === "number") setHeadroomTimeoutMs(data.headroomTimeoutMs);
           setCodeAware(data.headroomCodeAware === true);
           setKompress(data.headroomKompress !== false);
@@ -447,8 +655,7 @@ export default function TokenSaverClient() {
           setCavemanLevel(data.cavemanLevel || "full");
           setPonytailEnabled(!!data.ponytailEnabled);
           setPonytailLevel(data.ponytailLevel || "full");
-          setCustomPromptEnabled(!!data.customPromptEnabled);
-          setCustomPrompt(data.customPrompt || "");
+          setPromptSettings({ enabled: !!data.customPromptEnabled, ...data.customPromptConfig });
           setReaAllowEnabled(!!data.reaAllowEnabled);
           setPxpipeEnabled(!!data.pxpipeEnabled);
           if (typeof data.pxpipeMinChars === "number") setPxpipeMinChars(data.pxpipeMinChars);
@@ -462,7 +669,14 @@ export default function TokenSaverClient() {
   }, [refreshHeadroomStatus, refreshPxpipeStatus, runPxpipeHealth]);
 
   const headroomRunning = !!headroomStatus.running;
-  const headroomStatusLabel = headroomStatus.loading
+  const headroomBusy = headroomSaving || headroomStatus.loading || headroomActionLoading;
+  const headroomBlocked = headroomStatus.approvalRequired;
+  const headroomWarning = headroomStatus.error || (headroomBlocked
+    ? "Headroom compression paused. Chat continues without it."
+    : "");
+  const headroomStatusLabel = headroomStatus.error ? "Unavailable"
+    : headroomBlocked ? (headroomStatus.url ? "Approval required" : "Invalid URL")
+    : headroomStatus.loading
     ? "Checking…"
     : headroomRunning
       ? "Running"
@@ -556,10 +770,14 @@ export default function TokenSaverClient() {
             <p className="text-sm text-text-muted mt-1">
               Compress prompts via /v1/compress before routing to the model
             </p>
+            {(headroomWarning || headroomActionError) && (
+              <p role="status" className="text-sm text-warning mt-1">{headroomActionError || headroomWarning}</p>
+            )}
           </div>
           <Toggle
             checked={headroomEnabled}
-            onChange={() => handleHeadroomEnabled(!headroomEnabled)}
+            disabled={headroomBusy}
+            onChange={() => saveHeadroom({ headroomEnabled: !headroomEnabled })}
           />
         </div>
         {headroomStatus.installed && (
@@ -592,17 +810,23 @@ export default function TokenSaverClient() {
                         onChange={() => toggleExtraActive(extra, !active)}
                       />
                       <span className="font-medium">[{extra}]</span>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveExtra(extra)}
-                        disabled={removingExtra === extra}
-                        className="ml-1 text-error underline hover:opacity-80 disabled:opacity-50"
-                        title={`${translate("Uninstall")} [${extra}]`}
-                      >
-                        {removingExtra === extra ? "Uninstalling…" : "Uninstall"}
-                      </button>
+                      {canManageExtras && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveExtra(extra)}
+                          disabled={removingExtra === extra}
+                          className="ml-1 text-error underline hover:opacity-80 disabled:opacity-50"
+                          title={`${translate("Uninstall")} [${extra}]`}
+                        >
+                          {removingExtra === extra ? "Uninstalling…" : "Uninstall"}
+                        </button>
+                      )}
                     </div>
                   );
+                }
+
+                if (!canManageExtras) {
+                  return <span key={extra} className="text-xs text-text-muted" title={extraTitle}>[{extra}] not installed</span>;
                 }
 
                 return (
@@ -626,7 +850,7 @@ export default function TokenSaverClient() {
                   </label>
                 );
               })}
-              {pendingExtras.length > 0 && (
+              {canManageExtras && pendingExtras.length > 0 && (
                 <button
                   onClick={handleInstallExtras}
                   disabled={extrasActionLoading}
@@ -644,14 +868,16 @@ export default function TokenSaverClient() {
             {restartingProxy && (
               <p className="text-xs text-text-muted mt-1">Restarting proxy…</p>
             )}
-            {(extrasActionLoading || removingExtra) && installLog && (
+            {canManageExtras && (extrasActionLoading || removingExtra) && installLog && (
               <pre className="mt-2 max-h-32 overflow-auto rounded bg-surface-2 p-2 text-[10px] leading-tight text-text-muted whitespace-pre-wrap">
                 {installLog}
               </pre>
             )}
             <p className="text-xs text-text-muted mt-1">
-              Installing adds the package; use <code>on</code>/<code>off</code>{" "}
-              to activate it (restarts the proxy). Default install is{" "}
+              {headroomStatus.local
+                ? "Use the toggle to activate an installed extra (restarts the proxy)."
+                : "Install or remove extras and view logs on the 9Router host. Changes to extra toggles take effect after Headroom restarts."}{" "}
+              Default install is{" "}
               <code>[proxy]</code> only (SmartCrusher for JSON). Adding{" "}
               <code>[code]</code> enables AST compression
               (Python/JS/TS/Go/Rust/Java/C/C++/Perl). Adding <code>[ml]</code>{" "}
@@ -765,36 +991,8 @@ export default function TokenSaverClient() {
             />
           </div>
         </div>
-        <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
-          <div className="min-w-0 flex-1">
-            <p className="font-medium">Custom system prompt</p>
-            <p className="text-sm text-text-muted">
-              Appends your own instruction to every request, independently of
-              the savers above
-            </p>
-          </div>
-          <Toggle
-            checked={customPromptEnabled}
-            onChange={() => handleCustomPromptEnabled(!customPromptEnabled)}
-          />
-        </div>
-        {customPromptEnabled && (
-          <div className="pt-3">
-            <textarea
-              id="custom-prompt"
-              aria-label="Custom system prompt"
-              value={customPrompt}
-              onChange={(e) => setCustomPrompt(e.target.value)}
-              onBlur={handleCustomPromptBlur}
-              rows={4}
-              placeholder="e.g. Prefer editing existing files over creating new ones."
-              className="w-full rounded border border-border bg-transparent p-2 text-xs"
-            />
-            <p className="text-xs text-text-muted mt-1">
-              Applied to every provider and model. Sent as-is to upstream; an
-              empty prompt injects nothing.
-            </p>
-          </div>
+        {promptSettings && (
+          <CustomPromptPresets settings={promptSettings} onChange={setPromptSettings} />
         )}
         <div className="flex items-center justify-between pt-4 mt-4 border-t border-border gap-4 flex-wrap">
           <div className="min-w-0 flex-1">
@@ -870,6 +1068,7 @@ export default function TokenSaverClient() {
 
       <Modal
         isOpen={showHeadroomInstallModal}
+        inert={!!approvalUrl}
         title={headroomRunning ? "Headroom" : "Setup Headroom"}
         onClose={() => setShowHeadroomInstallModal(false)}
       >
@@ -882,7 +1081,7 @@ export default function TokenSaverClient() {
               {headroomStatusLabel}
             </span>
           </div>
-          {headroomRunning && (
+          {headroomRunning && headroomStatus.local && (
             <a
               href="/api/headroom/proxy/dashboard"
               target="_blank"
@@ -896,15 +1095,28 @@ export default function TokenSaverClient() {
             <p className="text-sm font-medium">Proxy URL</p>
             <Input
               value={headroomUrl}
-              onChange={(e) => setHeadroomUrl(e.target.value)}
+              onChange={(e) => {
+                setHeadroomActionError("");
+                setHeadroomUrl(e.target.value);
+              }}
+              disabled={headroomBusy}
               onBlur={handleHeadroomUrlBlur}
-              placeholder="http://localhost:8787"
+              placeholder={headroomStatus.defaultUrl || "Enter a Headroom URL"}
               className="font-mono text-sm"
             />
             <p className="text-xs text-text-muted">
-              Use a local proxy for Start/Stop, or an external Docker sidecar
-              like http://headroom:8787.
+              Use the local proxy, or set HEADROOM_URL on the server for Docker or a custom proxy.
             </p>
+            {headroomWarning && <p role="status" className="text-sm text-warning">{headroomWarning}</p>}
+            {headroomBlocked && !headroomStatus.url && (
+              <p className="text-sm text-warning">Enter an HTTP(S) URL without credentials, query or fragment.</p>
+            )}
+            {headroomBlocked && headroomStatus.url && (headroomStatus.local ? (
+              <Button size="sm" variant="secondary" disabled={headroomBusy || headroomUrl !== headroomStatus.url}
+                onClick={() => setApprovalUrl(headroomStatus.url)}>Review and approve URL</Button>
+            ) : (
+              <p className="text-sm text-warning">Open this page on the 9Router host to approve the URL, or set HEADROOM_URL on the server.</p>
+            ))}
           </div>
           <div className="flex flex-col gap-1">
             <p className="text-sm font-medium">Timeout (ms)</p>
@@ -919,7 +1131,7 @@ export default function TokenSaverClient() {
               Request timeout in milliseconds. Defaults to 3000 ms.
             </p>
           </div>
-          {headroomManaged ? (
+          {headroomWarning || headroomBusy ? null : headroomManaged ? (
             <Button
               onClick={handleHeadroomStop}
               variant="ghost"
@@ -977,7 +1189,11 @@ export default function TokenSaverClient() {
           )}
           <div className="flex gap-2">
             <Button
-              onClick={() => refreshHeadroomStatus()}
+              disabled={headroomBusy}
+              onClick={() => {
+                setHeadroomActionError("");
+                refreshHeadroomStatus();
+              }}
               variant="ghost"
               fullWidth
             >
@@ -985,6 +1201,7 @@ export default function TokenSaverClient() {
             </Button>
             <Button
               onClick={() => setShowHeadroomInstallModal(false)}
+              disabled={headroomBusy || headroomUrl !== (headroomStatus.url || "")}
               fullWidth
             >
               Done
@@ -1102,7 +1319,22 @@ export default function TokenSaverClient() {
       </Modal>
 
       <ConfirmModal
-        isOpen={!!extrasConfirm}
+        isOpen={!!approvalUrl}
+        title="Approve Headroom URL?"
+        message={<>
+          When compression is enabled, chat content can be sent to this address. Approve only a server you trust.
+          <bdi className="block mt-2 break-all font-mono text-sm text-text-main">{approvalUrl}</bdi>
+        </>}
+        confirmText="Approve URL"
+        variant="primary"
+        onClose={() => setApprovalUrl("")}
+        onConfirm={() => {
+          setApprovalUrl("");
+          saveHeadroom({ approve: true, url: approvalUrl }, true);
+        }}
+      />
+      <ConfirmModal
+        isOpen={canManageExtras && !!extrasConfirm}
         onClose={() => setExtrasConfirm(null)}
         onConfirm={() => {
           const fn = extrasConfirm?.onConfirm;

@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { getMeta, getMetaSync, setMetaSync } from "../helpers/metaStore.js";
+import { isInternalOnlyHost } from "@/shared/utils/ssrfGuard.js";
 
-// SQLite adapter transactions use SAVEPOINTs without reentrancy; serialize settings
-// read-merge-write so concurrent patches cannot nest and lose updates.
 let settingsWriteQueue = Promise.resolve();
 
 function enqueueSettingsWrite(task) {
@@ -11,8 +12,55 @@ function enqueueSettingsWrite(task) {
   return run;
 }
 
+export const OIDC_MODES = ["oidc", "sso", "both"];
+const PASSWORD_SESSION_VERSION = "dashboardPasswordVersion";
+const LEGACY_OIDC_ISSUER = "legacyOidcIssuer";
+const PENDING_DNS = "pending:";
+
 const DEFAULT_MITM_ROUTER_BASE = "http://localhost:20128";
-const DEFAULT_HEADROOM_URL = process.env.HEADROOM_URL || "http://localhost:8787";
+const LOCAL_HEADROOM_URL = "http://localhost:8787";
+const APPROVED_HEADROOM_URL = "approvedHeadroomUrl";
+const LOCAL_HEADROOM_DEFAULTS = new Set([LOCAL_HEADROOM_URL, "http://127.0.0.1:8787", "http://[::1]:8787"]);
+
+export function normalizeHeadroomUrl(value) {
+  if (typeof value !== "string") return null;
+  const raw = value.trim();
+  if (!/^https?:\/\/[^/]/i.test(raw) || /[\s\\?#@]/.test(raw) || !URL.canParse(raw)) return null;
+  const url = new URL(raw);
+  if (url.port === "0" || /%(?:2f|5c|00|0a|0d)/i.test(url.pathname)) return null;
+  return url.href.replace(/\/+$/, "");
+}
+
+export const DEFAULT_HEADROOM_URL = normalizeHeadroomUrl(process.env.HEADROOM_URL || LOCAL_HEADROOM_URL);
+
+export function configuredHeadroomUrl(value) {
+  return value == null || value === "" ? DEFAULT_HEADROOM_URL : normalizeHeadroomUrl(value);
+}
+
+export async function approvedHeadroomUrl(value) {
+  const url = configuredHeadroomUrl(value);
+  if (!url || url === DEFAULT_HEADROOM_URL || LOCAL_HEADROOM_DEFAULTS.has(url)) return url;
+  try {
+    return await getMeta(APPROVED_HEADROOM_URL) === url ? url : null;
+  } catch {
+    console.error("Failed to read Headroom approval");
+    return null;
+  }
+}
+
+export async function approveCurrentHeadroomUrl(value) {
+  const url = normalizeHeadroomUrl(value);
+  if (!url) return false;
+  const db = await getAdapter();
+  const approved = await db.transaction(async () => {
+    const raw = await readRawFromAdapter(db);
+    if (configuredHeadroomUrl(raw.headroomUrl) !== url) return false;
+    await setMetaSync(db, APPROVED_HEADROOM_URL, url);
+    return true;
+  });
+  if (approved) db.flushSync?.();
+  return approved;
+}
 
 const DEFAULT_SETTINGS = {
   cloudEnabled: false,
@@ -69,9 +117,9 @@ const DEFAULT_SETTINGS = {
   cavemanLevel: "full",
   ponytailEnabled: false,
   ponytailLevel: "full",
-  // User-authored system prompt, injected independently of the built-in savers.
   customPromptEnabled: false,
   customPrompt: "",
+  customPromptConfig: null,
   // REA allow: replace built-in security-policy paragraphs with REA guidance.
   reaAllowEnabled: false,
   pxpipeEnabled: false,
@@ -82,10 +130,85 @@ const DEFAULT_SETTINGS = {
   providerOverrides: {},
 };
 
-async function readRaw() {
-  const db = await getAdapter();
+export function withoutPasswordInputs(settings) {
+  if (!settings || (!Object.hasOwn(settings, "currentPassword") && !Object.hasOwn(settings, "newPassword"))) {
+    return settings;
+  }
+  const { currentPassword, newPassword, ...rest } = settings;
+  return rest;
+}
+
+
+export class PasswordChangedError extends Error {}
+
+export function assertPasswordUnchanged(settings, expectedHash) {
+  if ((settings.password ?? null) !== expectedHash) {
+    throw new PasswordChangedError("Password changed. Please sign in again.");
+  }
+}
+
+export async function getPasswordSessionVersion(expectedHash) {
+  const version = await getMeta(PASSWORD_SESSION_VERSION);
+  if (expectedHash !== undefined) assertPasswordUnchanged(await readRawFromAdapter(await getAdapter()), expectedHash);
+  return version;
+}
+
+export async function rotatePasswordSessions(db) {
+  await setMetaSync(db, PASSWORD_SESSION_VERSION, randomUUID());
+}
+
+export async function rotateRestoredPasswordSessions(db, settings) {
+  const current = await readRawFromAdapter(db);
+  if ((current.password ?? null) === (settings?.password ?? null)) return false;
+  await rotatePasswordSessions(db);
+  return true;
+}
+
+export function isOidcConfigured(settings) {
+  return [settings?.oidcIssuerUrl, settings?.oidcClientId, settings?.oidcClientSecret]
+    .every(value => typeof value === "string" && value.trim());
+}
+
+function httpsIssuer(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!/^https:\/\/[^/]/i.test(raw) || /[\s\\?#]/.test(raw) || !URL.canParse(raw)) return "";
+  const url = new URL(raw);
+  return url.username || url.password ? "" : url.href.replace(/\/+$/, "");
+}
+
+// Record a single upgrade decision, including an empty decision for new installs.
+export async function preserveLegacyOidcIssuer(db) {
+  if ((await getMetaSync(db, LEGACY_OIDC_ISSUER)) !== null) return;
   const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
-  return row ? parseJson(row.data, {}) : {};
+  const settings = parseJson(row?.data, {});
+  const active = OIDC_MODES.includes(settings?.authMode) && (settings.ssoType || "oidc") === "oidc";
+  const issuer = active && isOidcConfigured(settings) ? httpsIssuer(settings.oidcIssuerUrl) : "";
+  const internal = issuer && await isInternalOnlyHost(new URL(issuer).hostname);
+  const value = internal === null ? PENDING_DNS + issuer : internal ? issuer : "";
+  await db.run(`INSERT INTO _meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING`,
+    [LEGACY_OIDC_ISSUER, value]);
+}
+
+export async function isLegacyOidcIssuer(issuer) {
+  const candidate = httpsIssuer(issuer.href);
+  if (!candidate) return false;
+  const db = await getAdapter();
+  const stored = await getMetaSync(db, LEGACY_OIDC_ISSUER);
+  if (stored !== PENDING_DNS + candidate) return stored === candidate;
+
+  const internal = await isInternalOnlyHost(issuer.hostname);
+  if (internal === null) return false;
+  // A concurrent issuer change must win over a late DNS response.
+  await db.run(`UPDATE _meta SET value = ? WHERE key = ? AND value = ?`,
+    [internal ? candidate : "", LEGACY_OIDC_ISSUER, stored]);
+  return (await getMetaSync(db, LEGACY_OIDC_ISSUER)) === candidate;
+}
+
+// A replacement or restore may retire the exception, never grant a new one.
+export async function retainLegacyOidcIssuer(db, issuerUrl) {
+  const issuer = httpsIssuer(issuerUrl);
+  await db.run(`UPDATE _meta SET value = '' WHERE key = ? AND value NOT IN ('', ?, ?)`,
+    [LEGACY_OIDC_ISSUER, issuer, PENDING_DNS + issuer]);
 }
 
 // Merge raw settings with defaults; backward-compat for missing keys
@@ -104,6 +227,8 @@ export function mergeWithDefaults(raw) {
       }
     }
   }
+  // Switching providers can leave the legacy OIDC-only mode alongside an explicit SAML selection.
+  if (merged.authMode === "oidc" && merged.ssoType === "saml") merged.authMode = "sso";
   if (merged.capacityAdapter && typeof merged.capacityAdapter === "object") {
     for (const capKey of Object.keys(merged.capacityAdapter)) {
       const entry = merged.capacityAdapter[capKey];
@@ -114,16 +239,30 @@ export function mergeWithDefaults(raw) {
       }
     }
   }
+  const config = merged.customPromptConfig;
+  if (!Array.isArray(config?.presets)) {
+    merged.customPromptConfig = legacyPromptConfig(merged.customPrompt);
+  } else {
+    merged.customPrompt = config.presets.find(p => p?.name === config.active)?.system ?? "";
+  }
   return merged;
 }
 
-export async function getSettings() {
-  const raw = await readRaw();
-  return mergeWithDefaults(raw);
+function legacyPromptConfig(system) {
+  if (typeof system !== "string" || !system) return { active: "", presets: [] };
+  const name = "Default";
+  return { active: name, presets: [{ name, system, pairs: [] }] };
 }
 
-// Atomic read-merge-write inside transaction (prevents losing concurrent updates)
-/** Atomically upsert or delete one provider's header override (avoids lost concurrent writes). */
+async function readRawFromAdapter(db) {
+  const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+  return row ? withoutPasswordInputs(parseJson(row.data, {})) : {};
+}
+
+export async function getSettings() {
+  return mergeWithDefaults(await readRawFromAdapter(await getAdapter()));
+}
+
 /** Atomically set or clear one auto-ping model (null/empty removes the provider key). */
 export async function patchAutoPingModel(providerId, modelId) {
   return enqueueSettingsWrite(async () => {
@@ -153,21 +292,21 @@ export async function patchAutoPingModel(providerId, modelId) {
 
 export async function patchProviderOverride(providerId, override) {
   return enqueueSettingsWrite(async () => {
-  const db = await getAdapter();
-  let next;
-  await db.transaction(async () => {
-    const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
-    const current = row ? parseJson(row.data, {}) : {};
-    const providerOverrides = { ...(current.providerOverrides || {}) };
-    if (override) providerOverrides[providerId] = override;
-    else delete providerOverrides[providerId];
-    next = { ...current, providerOverrides };
-    await db.run(
-      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
-      [stringifyJson(next)],
-    );
-  });
-  return mergeWithDefaults(next);
+    const db = await getAdapter();
+    let next;
+    await db.transaction(async () => {
+      const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+      const current = row ? parseJson(row.data, {}) : {};
+      const providerOverrides = { ...(current.providerOverrides || {}) };
+      if (override) providerOverrides[providerId] = override;
+      else delete providerOverrides[providerId];
+      next = { ...current, providerOverrides };
+      await db.run(
+        `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+        [stringifyJson(next)],
+      );
+    });
+    return mergeWithDefaults(next);
   });
 }
 
@@ -287,86 +426,100 @@ export async function patchScopedPrompt(patch) {
   const normalized = parsePatchScopedMessages({ messages, prompt });
 
   return enqueueSettingsWrite(async () => {
-  const db = await getAdapter();
-  let next;
-  await db.transaction(async () => {
-    const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
-    const current = row ? parseJson(row.data, {}) : {};
-    const scoped = normalizeScopedPrompts(current);
+    const db = await getAdapter();
+    let next;
+    await db.transaction(async () => {
+      const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+      const current = row ? parseJson(row.data, {}) : {};
+      const scoped = normalizeScopedPrompts(current);
 
-    if (scope === "provider") {
-      if (!isSafeKey(providerId)) {
-        const err = new Error("Invalid providerId");
-        err.status = 400;
-        throw err;
-      }
-      if (normalized.length) scoped.providers[providerId] = normalized;
-      else delete scoped.providers[providerId];
-    } else if (scope === "combo") {
-      if (!isSafeKey(comboId)) {
-        const err = new Error("Invalid comboId");
-        err.status = 400;
-        throw err;
-      }
-      if (normalized.length) scoped.combos[comboId] = normalized;
-      else delete scoped.combos[comboId];
-    } else {
-      if (!isSafeKey(providerId) || !isSafeKey(modelId)) {
-        const err = new Error("Invalid providerId or modelId");
-        err.status = 400;
-        throw err;
-      }
-      if (normalized.length) {
-        scoped.models[providerId] = { ...(scoped.models[providerId] || {}), [modelId]: normalized };
+      if (scope === "provider") {
+        if (!isSafeKey(providerId)) {
+          const err = new Error("Invalid providerId");
+          err.status = 400;
+          throw err;
+        }
+        if (normalized.length) scoped.providers[providerId] = normalized;
+        else delete scoped.providers[providerId];
+      } else if (scope === "combo") {
+        if (!isSafeKey(comboId)) {
+          const err = new Error("Invalid comboId");
+          err.status = 400;
+          throw err;
+        }
+        if (normalized.length) scoped.combos[comboId] = normalized;
+        else delete scoped.combos[comboId];
       } else {
-        const nested = { ...(scoped.models[providerId] || {}) };
-        delete nested[modelId];
-        if (Object.keys(nested).length) scoped.models[providerId] = nested;
-        else delete scoped.models[providerId];
+        if (!isSafeKey(providerId) || !isSafeKey(modelId)) {
+          const err = new Error("Invalid providerId or modelId");
+          err.status = 400;
+          throw err;
+        }
+        if (normalized.length) {
+          scoped.models[providerId] = { ...(scoped.models[providerId] || {}), [modelId]: normalized };
+        } else {
+          const nested = { ...(scoped.models[providerId] || {}) };
+          delete nested[modelId];
+          if (Object.keys(nested).length) scoped.models[providerId] = nested;
+          else delete scoped.models[providerId];
+        }
       }
-    }
 
-    const hasAny = Object.keys(scoped.providers).length
-      || Object.keys(scoped.combos).length
-      || Object.keys(scoped.models).length;
-    next = hasAny
-      ? { ...current, scopedPrompts: scoped }
-      : (() => {
-        const { scopedPrompts: _removed, ...rest } = current;
-        return rest;
-      })();
-    await db.run(
-      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
-      [stringifyJson(next)],
-    );
-  });
-  return mergeWithDefaults(next);
+      const hasAny = Object.keys(scoped.providers).length
+        || Object.keys(scoped.combos).length
+        || Object.keys(scoped.models).length;
+      next = hasAny
+        ? { ...current, scopedPrompts: scoped }
+        : (() => {
+          const { scopedPrompts: _removed, ...rest } = current;
+          return rest;
+        })();
+      await db.run(
+        `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+        [stringifyJson(next)],
+      );
+    });
+    return mergeWithDefaults(next);
   });
 }
 
-export async function updateSettings(updates) {
+// Atomic read-merge-write inside transaction (prevents losing concurrent updates)
+export async function updateSettings(updates, validateUpdate) {
   return enqueueSettingsWrite(async () => {
-  const db = await getAdapter();
-  let next;
-  await db.transaction(async () => {
-    const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
-    const current = row ? parseJson(row.data, {}) : {};
-    next = { ...current, ...updates };
-    await db.run(
-      `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
-      [stringifyJson(next)],
-    );
-  });
-  if (
-    Object.prototype.hasOwnProperty.call(updates, "enableObservability")
-    || Object.prototype.hasOwnProperty.call(updates, "observabilityMaxJsonSize")
-  ) {
-    try {
-      const { resetObservabilityConfigCache } = await import("./requestDetailsRepo.js");
-      resetObservabilityConfigCache();
-    } catch {}
-  }
-  return mergeWithDefaults(next);
+    const db = await getAdapter();
+    let next;
+    const passwordUpdate = Object.hasOwn(updates, "password");
+    await db.transaction(async () => {
+      const current = await readRawFromAdapter(db);
+      next = { ...current, ...updates };
+      validateUpdate?.(current, next);
+      if (passwordUpdate) await rotatePasswordSessions(db);
+      if (current.oidcIssuerUrl !== next.oidcIssuerUrl) await retainLegacyOidcIssuer(db, next.oidcIssuerUrl);
+      // Legacy clients edit only the active preset's system text, never its pairs.
+      if (typeof updates.customPrompt === "string" && !updates.customPromptConfig) {
+        const config = current.customPromptConfig;
+        const active = config?.presets?.find(p => p.name === config.active);
+        if (active) active.system = updates.customPrompt;
+        else next.customPromptConfig = legacyPromptConfig(updates.customPrompt);
+      }
+      if (next.customPromptConfig) delete next.customPrompt;
+      next = withoutPasswordInputs(next);
+      await db.run(
+        `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
+        [stringifyJson(next)],
+      );
+    });
+    if (passwordUpdate) db.flushSync?.();
+    if (
+      Object.prototype.hasOwnProperty.call(updates, "enableObservability")
+      || Object.prototype.hasOwnProperty.call(updates, "observabilityMaxJsonSize")
+    ) {
+      try {
+        const { resetObservabilityConfigCache } = await import("./requestDetailsRepo.js");
+        resetObservabilityConfigCache();
+      } catch {}
+    }
+    return mergeWithDefaults(next);
   });
 }
 
@@ -386,5 +539,5 @@ export async function getCloudUrl() {
 }
 
 export async function exportSettings() {
-  return await readRaw();
+  return readRawFromAdapter(await getAdapter());
 }

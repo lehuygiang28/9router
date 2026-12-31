@@ -53,7 +53,8 @@ describe("time helpers", () => {
     const vnStart = startOfDayInViewerZoneMs(ref, "Asia/Ho_Chi_Minh");
     expect(utcStart).toBe(Date.parse("2026-09-17T00:00:00.000Z"));
     expect(vnStart).toBeGreaterThan(utcStart);
-    expect(laStart).toBeLessThan(utcStart);
+    expect(laStart).toBe(Date.parse("2026-09-17T07:00:00.000Z"));
+    expect(laStart).toBeGreaterThan(utcStart);
   });
 
   it("formatInTimeZone uses passed zone", () => {

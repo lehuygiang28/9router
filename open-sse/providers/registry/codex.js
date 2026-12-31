@@ -4,6 +4,9 @@ import { withCodexReviewModels } from "../models/helpers.js";
 // User-Agent identity headers. Bump when the installed codex CLI is upgraded.
 const CODEX_CLI_VERSION = "0.177.1";
 const GPT_6_LITE_THINKING_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+// Codex manages long-running turns locally and disables the fixed effort on the wire.
+export const CODEX_PERSISTENT = { level: "persistent", wireEffort: "disabled" };
+const GPT_6_3_ASTRA_THINKING_LEVELS = [...GPT_6_LITE_THINKING_LEVELS, CODEX_PERSISTENT.level];
 
 const CODEX_CHAT_TIER_BASE_IDS = [
   "gpt-6.3-astra",
@@ -51,8 +54,8 @@ function buildCodexServiceTierVariants(entries) {
 
 const CODEX_CHAT_MODELS = [
   // GPT 6.3 needs a Codex client identity >= 0.177.0 (older versions get model_not_found).
-  { id: "gpt-6.3-astra", name: "GPT 6.3 Astra", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
-  { id: "gpt-6.3-astra[1m]", name: "GPT 6.3 Astra (extended context)", upstreamModelId: "gpt-6.3-astra", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
+  { id: "gpt-6.3-astra", name: "GPT 6.3 Astra", responsesLite: true, thinkingLevels: GPT_6_3_ASTRA_THINKING_LEVELS },
+  { id: "gpt-6.3-astra[1m]", name: "GPT 6.3 Astra (extended context)", upstreamModelId: "gpt-6.3-astra", responsesLite: true, thinkingLevels: GPT_6_3_ASTRA_THINKING_LEVELS },
   // GPT 6.2 needs a Codex client identity >= 0.166.0 (the backend rejects older versions).
   { id: "gpt-6.2-sol", name: "GPT 6.2 Sol", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
   { id: "gpt-6.2-sol[1m]", name: "GPT 6.2 Sol (extended context)", upstreamModelId: "gpt-6.2-sol", responsesLite: true, thinkingLevels: GPT_6_LITE_THINKING_LEVELS },
@@ -112,6 +115,7 @@ export default {
     defaultMode: "auto",
   },
   transport: {
+    thinkingReplay: { scope: "session", recovery: "retry", protocol: "codex", captureInExecutor: true },
     baseUrl: "https://chatgpt.com/backend-api/codex/responses",
     format: "openai-responses",
     forceStream: true,
@@ -129,7 +133,7 @@ export default {
   },
   models: [
     ...CODEX_CHAT_MODELS,
-  ...buildCodexServiceTierVariants(CODEX_CHAT_MODELS),
+    ...buildCodexServiceTierVariants(CODEX_CHAT_MODELS),
     { id: "gpt-image-2.5", name: "GPT Image 2.5", capabilities: ["text2img","edit","multiImage"], params: ["size","quality","background","image_detail","output_format"], kind: "image" },
     { id: "gpt-image-2.5-flare", name: "GPT Image 2.5 Flare", capabilities: ["text2img","edit","multiImage"], params: ["size","quality","background","image_detail","output_format"], kind: "image" },
     { id: "gpt-image-2.5-sunburst", name: "GPT Image 2.5 Sunburst", capabilities: ["text2img","edit","multiImage"], params: ["size","quality","background","image_detail","output_format"], kind: "image" },

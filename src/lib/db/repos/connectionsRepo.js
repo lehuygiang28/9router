@@ -2,6 +2,65 @@ import { v4 as uuidv4 } from "uuid";
 import { getAdapter } from "../driver.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 
+const CATALOG_SCOPE = "providerModels";
+
+export async function readProviderCatalogs(providers) {
+  const catalogs = new Map();
+  if (!providers.size) return catalogs;
+  const db = await getAdapter();
+  const rows = providers.size === 1
+    ? await db.all("SELECT key, value FROM kv WHERE scope = ? AND key = ?", [CATALOG_SCOPE, providers.values().next().value])
+    : await db.all("SELECT key, value FROM kv WHERE scope = ?", [CATALOG_SCOPE]);
+  for (const { key, value } of rows) {
+    if (!providers.has(key)) continue;
+    const entry = parseJson(value);
+    if (entry?.provider === key && Array.isArray(entry.models) && entry.models.length) {
+      catalogs.set(key, entry);
+    }
+  }
+  return catalogs;
+}
+
+export async function listCatalogProviders() {
+  const db = await getAdapter();
+  return db.all(`SELECT DISTINCT c.provider, kv.key AS savedId FROM providerConnections c
+                 LEFT JOIN kv ON kv.scope = ? AND kv.key = c.provider WHERE c.isActive = 1`, [CATALOG_SCOPE]);
+}
+
+export async function saveProviderCatalog(conn, catalog) {
+  const db = await getAdapter();
+  return db.transaction(async () => {
+    const row = await db.get("SELECT * FROM providerConnections WHERE id = ?", [conn.id]);
+    const current = rowToConn(row);
+    if (!current?.isActive || catalogSourceChanged(conn, current)) return false;
+    await db.run(
+      `INSERT INTO kv(scope, key, value) VALUES(?, ?, ?)
+       ON CONFLICT(scope, key) DO UPDATE SET value = excluded.value`,
+      [CATALOG_SCOPE, conn.provider, stringifyJson(catalog)]
+    );
+    return true;
+  });
+}
+
+function catalogSourceChanged(before, after) {
+  return before.provider !== after.provider || before.apiKey !== after.apiKey ||
+    before.email !== after.email || before.authType !== after.authType || before.projectId !== after.projectId ||
+    (before.authType === "access_token" && before.accessToken !== after.accessToken) ||
+    ["baseUrl", "region", "kimchiEndpoint", "chatgptAccountId", "projectId", "antigravityAccountBinding"].some((key) =>
+      before.providerSpecificData?.[key] !== after.providerSpecificData?.[key]);
+}
+
+async function clearUnusedCatalog(db, provider, excludeId) {
+  const result = await db.run(`DELETE FROM kv WHERE scope = ? AND key = ? AND NOT EXISTS
+          (SELECT 1 FROM providerConnections WHERE provider = ? AND id != ?)`,
+    [CATALOG_SCOPE, provider, provider, excludeId]);
+  if (result.changes) globalThis.__routerModelSync?.forget(provider);
+}
+
+function scheduleCatalog(conn) {
+  if (conn?.isActive) globalThis.__routerModelSync?.enqueue(conn);
+}
+
 const OPTIONAL_FIELDS = [
   "displayName", "email", "globalPriority", "defaultModel",
   "accessToken", "refreshToken", "expiresAt", "tokenType",
@@ -212,6 +271,7 @@ export async function createProviderConnection(data) {
       }
       const normalized = resetHealthStateOnActivation(existing, data);
       const merged = { ...existing, ...normalized, updatedAt: now };
+      if (catalogSourceChanged(existing, merged)) await clearUnusedCatalog(db, existing.provider, existing.id);
       await upsert(db, merged);
       result = merged;
       return;
@@ -257,6 +317,7 @@ export async function createProviderConnection(data) {
     result = conn;
   });
 
+  scheduleCatalog(result);
   return result;
 }
 
@@ -264,16 +325,21 @@ export async function createProviderConnection(data) {
 export async function updateProviderConnection(id, data) {
   const db = await getAdapter();
   let result;
+  let resync = false;
   await db.transaction(async () => {
     const row = await db.get(`SELECT * FROM providerConnections WHERE id = ?`, [id]);
     if (!row) { result = null; return; }
     const existing = rowToConn(row);
     const normalized = resetHealthStateOnActivation(existing, data);
     const merged = { ...existing, ...normalized, updatedAt: new Date().toISOString() };
+    const changed = catalogSourceChanged(existing, merged);
     await upsert(db, merged);
+    if (changed) await clearUnusedCatalog(db, existing.provider, id);
+    resync = changed || (!existing.isActive && merged.isActive);
     if (data.priority !== undefined) await reorderInTx(db, existing.provider);
     result = merged;
   });
+  if (resync) scheduleCatalog(result);
   return result;
 }
 
@@ -284,6 +350,7 @@ export async function deleteProviderConnection(id) {
     const row = await db.get(`SELECT provider FROM providerConnections WHERE id = ?`, [id]);
     if (!row) return;
     await db.run(`DELETE FROM providerConnections WHERE id = ?`, [id]);
+    await clearUnusedCatalog(db, row.provider, id);
     await reorderInTx(db, row.provider);
     ok = true;
   });

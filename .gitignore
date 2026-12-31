@@ -13,6 +13,9 @@
 # testing
 /coverage
 
+# Next.js dev agent file (auto-generated; do not commit)
+AGENTS.md
+
 # next.js
 /.next/
 /.next-cli-build/
@@ -84,7 +87,6 @@ graphify-out/*
 .docs/
 .repo/
 .script/
-.codegraph/
 .PR/
 .next-analyze/*
 
