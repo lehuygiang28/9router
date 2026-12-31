@@ -117,7 +117,8 @@ async function initAdapter() {
   if (!adapter) adapter = await trySqlJs();
   if (!adapter) throw new Error("[DB] No SQLite driver available (bun/better/node/sql.js all failed)");
 
-  adapter = withNullByteSafeParams(promisifyAdapter(adapter));
+  adapter = withNullByteSafeParams(adapter);
+  adapter = promisifyAdapter(adapter);
 
   if (!state.logged) {
     console.log(`[DB] Driver: ${adapter.driver} | file: ${DATA_FILE}`);
