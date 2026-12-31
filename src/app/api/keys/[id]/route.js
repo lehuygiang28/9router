@@ -3,9 +3,12 @@ import { deleteApiKey, getApiKeyById, updateApiKey } from "@/lib/localDb";
 import { validateKeyAccessInput } from "@/shared/utils/keyAccess.js";
 import { validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
 import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
+import { requireProtectedDashboardApi } from "@/lib/auth/apiRouteAuth";
 
 // GET /api/keys/[id] - Get single key
 export async function GET(request, { params }) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const { id } = await params;
     const key = await getApiKeyById(id);
@@ -21,6 +24,8 @@ export async function GET(request, { params }) {
 
 // PUT /api/keys/[id] - Update key
 export async function PUT(request, { params }) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const { id } = await params;
     const body = await request.json();
@@ -73,6 +78,8 @@ export async function PUT(request, { params }) {
 
 // DELETE /api/keys/[id] - Delete API key
 export async function DELETE(request, { params }) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const { id } = await params;
 

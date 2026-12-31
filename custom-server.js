@@ -13,6 +13,24 @@ const origCreate = http.createServer.bind(http);
 const PEER_TOKEN = crypto.randomBytes(24).toString("hex");
 process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 
+const FRAMEWORK_BYPASS_HEADERS = [
+  "x-prerender-revalidate",
+  "x-prerender-revalidate-if-generated",
+  "x-middleware-subrequest",
+];
+const CLI_BYPASS_HEADER = "x-9r-cli-token";
+const UNTRUSTED_BYPASS_HEADERS = [...FRAMEWORK_BYPASS_HEADERS, CLI_BYPASS_HEADER];
+
+function stripUntrustedBypassHeaders(req, { isLoopbackProxy, viaProxy }) {
+  for (const name of FRAMEWORK_BYPASS_HEADERS) {
+    delete req.headers[name];
+  }
+  // Loopback direct hits may carry the real CLI token; every other hop is untrusted.
+  if (!(isLoopbackProxy && !viaProxy)) {
+    delete req.headers[CLI_BYPASS_HEADER];
+  }
+}
+
 let backgroundRefreshStarted = false;
 
 function startBackgroundTokenRefreshFromCustomServer() {
@@ -67,6 +85,7 @@ http.createServer = (...args) => {
     delete req.headers["x-forwarded-for"];
     delete req.headers["x-9r-via-proxy"];
     delete req.headers["x-9r-peer-token"];
+    stripUntrustedBypassHeaders(req, { isLoopbackProxy, viaProxy });
     req.headers["x-9r-real-ip"] = ip;
     req.headers["x-9r-peer-token"] = PEER_TOKEN;
     if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
@@ -182,7 +201,13 @@ function applyListenEnv(argv = process.argv, env = process.env) {
   return argv;
 }
 
-module.exports = { applyListenEnv };
+module.exports = {
+  applyListenEnv,
+  stripUntrustedBypassHeaders,
+  UNTRUSTED_BYPASS_HEADERS,
+  FRAMEWORK_BYPASS_HEADERS,
+  CLI_BYPASS_HEADER,
+};
 
 if (require.main === module) {
   applyListenEnv(process.argv, process.env);

@@ -3,11 +3,14 @@ import { getApiKeys, createApiKey } from "@/lib/localDb";
 import { getApiKeyPeriodUsage } from "@/lib/db/index.js";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
 import { keyLimitStatus, validateKeyLimitInput } from "@/shared/utils/keyLimits.js";
+import { requireProtectedDashboardApi } from "@/lib/auth/apiRouteAuth";
 
 export const dynamic = "force-dynamic";
 
 // GET /api/keys - List API keys
-export async function GET() {
+export async function GET(request) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const keys = await getApiKeys();
     // Current-period usage for the dashboard meter; only keys with a limit/expiry.
@@ -24,6 +27,8 @@ export async function GET() {
 
 // POST /api/keys - Create new API key
 export async function POST(request) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const body = await request.json();
     const { name } = body;

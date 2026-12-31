@@ -4,6 +4,7 @@ import { applyOutboundProxyEnv } from "@/lib/network/outboundProxy";
 import { isUiSponsorPromoEnabled } from "@/lib/uiSponsorPromo.js";
 import { resetComboRotation } from "open-sse/services/combo.js";
 import bcrypt from "bcryptjs";
+import { requireProtectedDashboardApi } from "@/lib/auth/apiRouteAuth";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -15,7 +16,9 @@ const SETTINGS_RESPONSE_HEADERS = {
 // Secrets must never be mass-assigned from request body (CWE-915)
 const PROTECTED_SETTING_KEYS = ["password", "mitmSudoEncrypted"];
 
-export async function GET() {
+export async function GET(request) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const settings = await getSettings();
     const { password, oidcClientSecret, ...safeSettings } = settings;
@@ -39,6 +42,8 @@ export async function GET() {
 }
 
 export async function PATCH(request) {
+  const gate = await requireProtectedDashboardApi(request);
+  if (gate) return gate;
   try {
     const body = await request.json();
 
