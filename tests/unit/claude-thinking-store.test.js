@@ -18,7 +18,8 @@ let db;
 beforeAll(async () => {
   const { DATA_DIR } = await import("../../src/lib/dataDir.js");
   expect(DATA_DIR).toBe(tempDir);
-  db = await getAdapter();
+  const adapter = await getAdapter();
+  db = adapter.raw ?? adapter;
 });
 afterAll(async () => {
   db?.close();

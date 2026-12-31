@@ -3,13 +3,9 @@ import { afterAll, expect, it, vi } from "vitest";
 import { GET as keys } from "@/app/api/usage/keys/route";
 import { GET as stats } from "@/app/api/usage/stats/route";
 
-vi.mock("@/lib/usageDb", () => import("@/lib/db/index.js"));
+vi.mock("@/lib/usageDb", () => import("@/lib/db/repos/usageRepo.js"));
 vi.mock("@/lib/db/driver.js", () => ({
-  getAdapter: () => ({
-    all: (sql, params = []) => db.prepare(sql).all(...params),
-    get: (sql, params = []) => db.prepare(sql).get(...params),
-    run: () => ({ changes: 0 }),
-  }),
+  getAdapter: () => ({ all: (sql, params = []) => db.prepare(sql).all(...params) }),
 }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
   getApiKeys: () => db.prepare("SELECT * FROM apiKeys").all(),
@@ -23,12 +19,12 @@ db.exec(`
   CREATE TABLE apiKeys(id TEXT, name TEXT, key TEXT, createdAt TEXT);
   INSERT INTO apiKeys VALUES ('a','Team','secret-key-one','1'), ('b','Team','secret-key-two','2'), ('c','Idle','unused','3');
   CREATE TABLE usageHistory(id INTEGER PRIMARY KEY, apiKey TEXT, timestamp TEXT, model TEXT,
-    provider TEXT, connectionId TEXT, endpoint TEXT, promptTokens INTEGER, completionTokens INTEGER,
-    cost REAL, tokens TEXT, status TEXT);
+    provider TEXT, connectionId TEXT, endpoint TEXT, combo TEXT, promptTokens INTEGER, completionTokens INTEGER,
+    cost REAL, tokens TEXT, status TEXT, meta TEXT);
 `);
 const now = new Date().toISOString();
 const insert = db.prepare(`INSERT INTO usageHistory VALUES
-  (NULL, ?, ?, ?, 'provider', 'conn', '/chat', 10, 2, 0.25, '{"prompt_tokens":10,"completion_tokens":2}', 'ok')`);
+  (NULL, ?, ?, ?, 'provider', 'conn', '/chat', NULL, 10, 2, 0.25, '{"prompt_tokens":10,"completion_tokens":2}', 'ok', NULL)`);
 insert.run("secret-key-one", now, "first");
 insert.run("secret-key-one", now, "second");
 insert.run("secret-key-one", "2000-01-01T00:00:00.000Z", "old");
@@ -61,9 +57,8 @@ it.each(["today", "24h", "7d", "30d", "60d", "all"])("scopes summary and stats f
 });
 
 it("preserves unfiltered dashboard totals", async () => {
-  const data = await (await keys(request("period=24h"))).json();
-  const requests = data.keys.reduce((sum, k) => sum + (k.requests || 0), 0);
-  expect(requests).toBe(4);
+  const data = await (await stats(request("period=24h"))).json();
+  expect(data.totalRequests).toBe(4);
 });
 
 it.each(["keyId=", "keyId=a&keyId=b", "period=invalid", "keyId=missing"])("rejects %s", async query => {
