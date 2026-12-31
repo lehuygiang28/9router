@@ -152,7 +152,7 @@ export function assertPasswordUnchanged(settings, expectedHash) {
 
 export async function getPasswordSessionVersion(expectedHash) {
   const version = await getMeta(PASSWORD_SESSION_VERSION);
-  if (expectedHash !== undefined) assertPasswordUnchanged(readRaw(await getAdapter()), expectedHash);
+  if (expectedHash !== undefined) assertPasswordUnchanged(await readRawFromAdapter(await getAdapter()), expectedHash);
   return version;
 }
 
@@ -255,8 +255,13 @@ function legacyPromptConfig(system) {
   return { active: name, presets: [{ name, system, pairs: [] }] };
 }
 
+async function readRawFromAdapter(db) {
+  const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+  return row ? withoutPasswordInputs(parseJson(row.data, {})) : {};
+}
+
 export async function getSettings() {
-  return mergeWithDefaults(readRaw(await getAdapter()));
+  return mergeWithDefaults(await readRawFromAdapter(await getAdapter()));
 }
 
 /** Atomically set or clear one auto-ping model (null/empty removes the provider key). */
@@ -265,7 +270,8 @@ export async function patchAutoPingModel(providerId, modelId) {
     const db = await getAdapter();
     let next;
     await db.transaction(async () => {
-      const current = readRaw(db);
+      const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+      const current = row ? parseJson(row.data, {}) : {};
       const autoPingModels = { ...(current.autoPingModels || {}) };
       const trimmed = typeof modelId === "string" ? modelId.trim() : "";
       if (!trimmed) delete autoPingModels[providerId];
@@ -276,7 +282,7 @@ export async function patchAutoPingModel(providerId, modelId) {
           const { autoPingModels: _removed, ...rest } = current;
           return rest;
         })();
-      db.run(
+      await db.run(
         `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
         [stringifyJson(next)],
       );
@@ -290,12 +296,13 @@ export async function patchProviderOverride(providerId, override) {
     const db = await getAdapter();
     let next;
     await db.transaction(async () => {
-      const current = readRaw(db);
+      const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+      const current = row ? parseJson(row.data, {}) : {};
       const providerOverrides = { ...(current.providerOverrides || {}) };
       if (override) providerOverrides[providerId] = override;
       else delete providerOverrides[providerId];
       next = { ...current, providerOverrides };
-      db.run(
+      await db.run(
         `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
         [stringifyJson(next)],
       );
@@ -423,7 +430,8 @@ export async function patchScopedPrompt(patch) {
     const db = await getAdapter();
     let next;
     await db.transaction(async () => {
-      const current = readRaw(db);
+      const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+      const current = row ? parseJson(row.data, {}) : {};
       const scoped = normalizeScopedPrompts(current);
 
       if (scope === "provider") {
@@ -467,7 +475,7 @@ export async function patchScopedPrompt(patch) {
           const { scopedPrompts: _removed, ...rest } = current;
           return rest;
         })();
-      db.run(
+      await db.run(
         `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
         [stringifyJson(next)],
       );
@@ -532,5 +540,5 @@ export async function getCloudUrl() {
 }
 
 export async function exportSettings() {
-  return readRaw(await getAdapter());
+  return readRawFromAdapter(await getAdapter());
 }

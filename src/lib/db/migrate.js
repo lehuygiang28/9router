@@ -252,12 +252,12 @@ async function bumpLegacyObservabilityMaxJsonSize(adapter) {
 export async function runMigrationOnce(adapter) {
   if (_migratedAdapters.has(adapter)) return;
   cleanPasswordInputs(adapter);
-  runMigrations(adapter);
+  await runMigrations(adapter);
   await preserveLegacyOidcIssuer(adapter);
   _migratedAdapters.add(adapter);
 }
 
-function runMigrations(adapter) {
+async function runMigrations(adapter) {
   // Capture freshness BEFORE migrations stamp _meta (otherwise we'd misclassify
   // a brand-new DB as non-fresh once schemaVersion is written).
   const fresh = await isFreshDb(adapter);

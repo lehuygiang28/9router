@@ -446,6 +446,15 @@ vi.mock("@/lib/auth/apiRouteAuth", () => ({
   requireProtectedDashboardApi: vi.fn().mockResolvedValue(null),
 }));
 
+vi.mock("@/dashboardGuard", async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    requireDashboardApiAccess: vi.fn().mockResolvedValue(null),
+    isLocalDashboardRequest: vi.fn().mockReturnValue(true),
+  };
+});
+
 describe("settings route autoPingModels guard", () => {
   it("rejects direct autoPingModels writes", async () => {
     const { PATCH } = await import("@/app/api/settings/route.js");
