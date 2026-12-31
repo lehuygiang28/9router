@@ -153,7 +153,7 @@ export function promisifyAdapter(inner) {
 
   return {
     driver: inner.driver,
-    raw: inner.raw,
+    raw: inner,
     async: true,
     run,
     get,

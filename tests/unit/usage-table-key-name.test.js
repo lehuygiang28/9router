@@ -32,6 +32,9 @@ function loadUsageTableModule() {
     if (id === "@/lib/time.js") {
       return { formatLocalDate: (iso) => String(iso || ""), parseTimestamp: (iso) => new Date(iso) };
     }
+    if (id === "@/shared/utils/usageGrouping") {
+      return require(path.join(repoRoot, "src/shared/utils/usageGrouping.js"));
+    }
     return require(id);
   };
   const fn = new Function("require", "module", "exports", code);

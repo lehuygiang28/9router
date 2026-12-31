@@ -44,11 +44,23 @@ function warnUnavailable() {
   console.warn("[THINKING] Local replay storage unavailable; skipping cached thinking");
 }
 
+/** Sync SQLite calls (thinking cache is hot-path); unwrap promisified / DatabaseSync `.raw` handles. */
+function syncDb() {
+  let cur = getAdapterSync();
+  for (let depth = 0; depth < 4 && cur; depth++) {
+    if (!cur.async && typeof cur.transaction === "function" && typeof cur.get === "function") return cur;
+    const next = cur.raw;
+    if (!next || next === cur || typeof next.get !== "function") break;
+    cur = next;
+  }
+  throw new Error(`[THINKING] DB adapter lacks sync transaction (driver=${getAdapterSync().driver})`);
+}
+
 export function readThinking(kind, id) {
   if (!id) return null;
   try {
     const key = cacheKey(kind, id);
-    const row = getAdapterSync().get(
+    const row = syncDb().get(
       "SELECT payload, expiresAt FROM thinkingCache WHERE key = ? AND expiresAt > ? AND sizeBytes <= ?",
       [key, Date.now(), MAX_ITEM_BYTES]
     );
@@ -82,7 +94,7 @@ function prune(db, now) {
 export function writeThinking(changes) {
   if (!changes.length) return false;
   try {
-    const db = getAdapterSync();
+    const db = syncDb();
     const now = Date.now();
     const expiresAt = now + TTL_MS;
     db.transaction(() => {
@@ -112,7 +124,7 @@ export function writeThinking(changes) {
 // Do not open a DB or dirty an idle sql.js database just to check expiry.
 setInterval(() => {
   try {
-    const db = getAdapterSync();
+    const db = syncDb();
     const now = Date.now();
     if (db.get("SELECT 1 FROM thinkingCache WHERE expiresAt <= ? LIMIT 1", [now])) prune(db, now);
   } catch {

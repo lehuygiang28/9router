@@ -63,9 +63,10 @@ export {
 // Usage
 export {
   statsEmitter, trackPendingRequest, getActiveRequests, getActiveProviders,
-  saveRequestUsage, getUsageHistory, getUsageStats, getKeyUsage, getChartData,
+  saveRequestUsage, getUsageHistory, getUsageStats, getChartData,
   appendRequestLog, getRecentLogs,
 } from "./repos/usageRepo.js";
+export { getKeyUsage, getUsageStatsForKeyId } from "./repos/usageKeyReport.js";
 
 // Request details
 export {

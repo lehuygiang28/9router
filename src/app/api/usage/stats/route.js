@@ -1,6 +1,7 @@
-import { getUsageStats } from "@/lib/usageDb";
+import { getUsageStats, getUsageStatsForKeyId } from "@/lib/usageDb";
 import { viewerTimeZoneFromRequest } from "@/lib/api/viewerTimeZone.js";
 import { parseUsagePeriodFromSearchParams } from "@/lib/api/usageQuery.js";
+import { parseUsageQuery } from "../usageQuery.js";
 import { sleepUsageStatsDemoDelay } from "@/lib/api/usageDemoDelay.js";
 import { NextResponse } from "next/server";
 
@@ -9,6 +10,15 @@ export const dynamic = "force-dynamic";
 export async function GET(request) {
   try {
     const { searchParams } = new URL(request.url);
+    if (searchParams.has("keyId")) {
+      const { period, keyId, error } = parseUsageQuery(request);
+      if (error) return NextResponse.json({ error }, { status: 400 });
+      const result = await getUsageStatsForKeyId(period, keyId);
+      if (result === null) {
+        return NextResponse.json({ error: "Unknown keyId" }, { status: 404 });
+      }
+      return NextResponse.json(result);
+    }
     const tz = viewerTimeZoneFromRequest(request);
     const parsed = parseUsagePeriodFromSearchParams(searchParams, tz);
 

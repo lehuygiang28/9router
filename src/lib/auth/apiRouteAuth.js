@@ -24,11 +24,11 @@ export async function allowsOpenLocalDashboard(request) {
 }
 
 /** Dashboard JSON routes: JWT, valid CLI token, or open local dashboard when configured. */
-export async function requireProtectedDashboardApi(request) {
+export async function requireProtectedDashboardApi(request, headers) {
   if (await hasValidCliToken(request)) return null;
   if (await hasDashboardSession(request)) return null;
   if (await allowsOpenLocalDashboard(request)) return null;
-  return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
 }
 
 /** Sensitive routes (reset-password): JWT or valid CLI token only. */

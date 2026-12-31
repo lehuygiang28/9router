@@ -216,14 +216,17 @@ async function importLegacyDetails(adapter, data) {
   }
 }
 
-function cleanPasswordInputs(adapter) {
-  if (!adapter.get(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'`)) return;
-  const changed = adapter.transaction(() => {
-    const row = adapter.get(`SELECT data FROM settings WHERE id = 1`);
+async function cleanPasswordInputs(adapter) {
+  const exists = await adapter.get(
+    `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'`,
+  );
+  if (!exists) return;
+  const changed = await adapter.transaction(async () => {
+    const row = await adapter.get(`SELECT data FROM settings WHERE id = 1`);
     const settings = parseJson(row?.data);
     const clean = withoutPasswordInputs(settings);
     if (clean === settings) return false;
-    adapter.run(`UPDATE settings SET data = ? WHERE id = 1`, [stringifyJson(clean)]);
+    await adapter.run(`UPDATE settings SET data = ? WHERE id = 1`, [stringifyJson(clean)]);
     return true;
   });
   if (changed) adapter.flushSync?.();
@@ -251,10 +254,9 @@ async function bumpLegacyObservabilityMaxJsonSize(adapter) {
 
 export async function runMigrationOnce(adapter) {
   if (_migratedAdapters.has(adapter)) return;
-  cleanPasswordInputs(adapter);
+  _migratedAdapters.add(adapter);
   await runMigrations(adapter);
   await preserveLegacyOidcIssuer(adapter);
-  _migratedAdapters.add(adapter);
 }
 
 async function runMigrations(adapter) {
@@ -289,6 +291,7 @@ async function runMigrations(adapter) {
 
   // 2. Additive sync (auto add missing columns/indexes declared in TABLES)
   await syncSchemaFromTables(adapter);
+  await cleanPasswordInputs(adapter);
 
   // Stamp the schema version we just reached so future boots skip re-backup.
   await setMetaSync(adapter, "backupSchemaVersion", SCHEMA_VERSION);

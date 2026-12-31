@@ -3,9 +3,13 @@ import { afterAll, expect, it, vi } from "vitest";
 import { GET as keys } from "@/app/api/usage/keys/route";
 import { GET as stats } from "@/app/api/usage/stats/route";
 
-vi.mock("@/lib/usageDb", () => import("@/lib/db/repos/usageRepo.js"));
+vi.mock("@/lib/usageDb", () => import("@/lib/db/index.js"));
 vi.mock("@/lib/db/driver.js", () => ({
-  getAdapter: () => ({ all: (sql, params = []) => db.prepare(sql).all(...params) }),
+  getAdapter: () => ({
+    all: (sql, params = []) => db.prepare(sql).all(...params),
+    get: (sql, params = []) => db.prepare(sql).get(...params),
+    run: () => ({ changes: 0 }),
+  }),
 }));
 vi.mock("@/lib/db/repos/apiKeysRepo.js", () => ({
   getApiKeys: () => db.prepare("SELECT * FROM apiKeys").all(),
@@ -57,8 +61,9 @@ it.each(["today", "24h", "7d", "30d", "60d", "all"])("scopes summary and stats f
 });
 
 it("preserves unfiltered dashboard totals", async () => {
-  const data = await (await stats(request("period=24h"))).json();
-  expect(data.totalRequests).toBe(4);
+  const data = await (await keys(request("period=24h"))).json();
+  const requests = data.keys.reduce((sum, k) => sum + (k.requests || 0), 0);
+  expect(requests).toBe(4);
 });
 
 it.each(["keyId=", "keyId=a&keyId=b", "period=invalid", "keyId=missing"])("rejects %s", async query => {

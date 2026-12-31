@@ -28,7 +28,7 @@ function publicSettings(settings) {
 }
 
 export async function GET(request) {
-  const gate = await requireProtectedDashboardApi(request);
+  const gate = await requireProtectedDashboardApi(request, SETTINGS_RESPONSE_HEADERS);
   if (gate) return gate;
   try {
     const denied = await requireDashboardApiAccess(request, SETTINGS_RESPONSE_HEADERS);
@@ -77,7 +77,7 @@ function validatePromptConfig(config) {
 }
 
 export async function PATCH(request) {
-  const gate = await requireProtectedDashboardApi(request);
+  const gate = await requireProtectedDashboardApi(request, SETTINGS_RESPONSE_HEADERS);
   if (gate) return gate;
   try {
     const denied = await requireDashboardApiAccess(request, SETTINGS_RESPONSE_HEADERS);

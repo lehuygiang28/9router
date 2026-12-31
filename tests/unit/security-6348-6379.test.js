@@ -76,7 +76,7 @@ vi.mock("open-sse/services/combo.js", () => ({
 
 const { NextRequest } = await vi.importActual("next/server");
 const { createDashboardAuthToken } = await import("@/lib/auth/dashboardSession");
-const { hasValidCliToken } = await import("@/dashboardGuard");
+const { hasValidCliToken } = await import("@/lib/auth/cliToken");
 const databaseRoute = await import("@/app/api/settings/database/route.js");
 const settingsRoute = await import("@/app/api/settings/route.js");
 const keysRoute = await import("@/app/api/keys/route.js");
@@ -92,6 +92,16 @@ function makeRequest(headers = {}, body = undefined, cookieValue = undefined) {
     },
     json: jsonSpy,
   };
+}
+
+/** Loopback peer stamped by custom-server / trusted peer (fork #47 open-dashboard requires local). */
+function makeLocalOpenDashboardRequest(extraHeaders = {}) {
+  return makeRequest({
+    host: "localhost:20128",
+    "x-9r-peer-token": TEST_PEER_TOKEN,
+    "x-9r-real-ip": "127.0.0.1",
+    ...extraHeaders,
+  });
 }
 
 describe("custom-server header stripping (#6348 / #6379)", () => {
@@ -356,7 +366,7 @@ describe("API route auth defense-in-depth (#6348 / #6379)", () => {
       expect(cliGet.status).toBe(200);
 
       mocks.getSettings.mockResolvedValue({ requireLogin: false, password: null });
-      const openGet = await keysRoute.GET(makeRequest());
+      const openGet = await keysRoute.GET(makeLocalOpenDashboardRequest());
       expect(openGet.status).toBe(200);
     });
   });
@@ -366,7 +376,8 @@ describe("API route auth defense-in-depth (#6348 / #6379)", () => {
       const getRes = await settingsRoute.GET(makeRequest());
       expect(getRes.status).toBe(401);
       expect(getRes.headers["Cache-Control"]).toBe("no-store");
-      expect(mocks.getSettings).toHaveBeenCalledTimes(1); // checked requireLogin only
+      // Fork #47: unauthenticated remote callers are rejected before reading settings.
+      expect(mocks.getSettings).not.toHaveBeenCalled();
 
       const patchRes = await settingsRoute.PATCH(makeRequest({}, { theme: "dark" }));
       expect(patchRes.status).toBe(401);
@@ -391,7 +402,7 @@ describe("API route auth defense-in-depth (#6348 / #6379)", () => {
       expect(cliGet.status).toBe(200);
 
       mocks.getSettings.mockResolvedValue({ requireLogin: false, password: null });
-      const openGet = await settingsRoute.GET(makeRequest());
+      const openGet = await settingsRoute.GET(makeLocalOpenDashboardRequest());
       expect(openGet.status).toBe(200);
     });
   });
