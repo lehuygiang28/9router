@@ -31,6 +31,9 @@ jobs:
         working-directory: tests
         run: npm install vitest@4.1.12 @electric-sql/pglite@0.3.15 --legacy-peer-deps
 
+      - name: Install ffmpeg (codex-stt unit tests)
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
       - name: Run unit tests
         working-directory: tests
         shell: bash
@@ -46,7 +49,6 @@ jobs:
             combo-credit-fallback.test.js
             devin-cli-executor.test.js
             db-benchmark.test.js
-            db-concurrent.test.js
             db-null-byte-params.test.js
             embeddings.cloud.test.js
             headroom-responses-format.test.js
@@ -70,7 +72,7 @@ jobs:
             xai-oauth-service.test.js
             zed-live-models.test.js
           )
-          ARGS=(npx vitest run unit/)
+          ARGS=(npx vitest run unit/ --pool=forks)
           for f in "${EXCLUDES[@]}"; do
             ARGS+=(--exclude "**/$f")
           done
