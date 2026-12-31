@@ -52,9 +52,10 @@ export async function approveCurrentHeadroomUrl(value) {
   const url = normalizeHeadroomUrl(value);
   if (!url) return false;
   const db = await getAdapter();
-  const approved = db.transaction(() => {
-    if (configuredHeadroomUrl(readRaw(db).headroomUrl) !== url) return false;
-    setMetaSync(db, APPROVED_HEADROOM_URL, url);
+  const approved = await db.transaction(async () => {
+    const raw = await readRawFromAdapter(db);
+    if (configuredHeadroomUrl(raw.headroomUrl) !== url) return false;
+    await setMetaSync(db, APPROVED_HEADROOM_URL, url);
     return true;
   });
   if (approved) db.flushSync?.();
@@ -137,10 +138,6 @@ export function withoutPasswordInputs(settings) {
   return rest;
 }
 
-function readRaw(db) {
-  const row = db.get(`SELECT data FROM settings WHERE id = 1`);
-  return row ? withoutPasswordInputs(parseJson(row.data, {})) : {};
-}
 
 export class PasswordChangedError extends Error {}
 
@@ -156,13 +153,14 @@ export async function getPasswordSessionVersion(expectedHash) {
   return version;
 }
 
-export function rotatePasswordSessions(db) {
-  setMetaSync(db, PASSWORD_SESSION_VERSION, randomUUID());
+export async function rotatePasswordSessions(db) {
+  await setMetaSync(db, PASSWORD_SESSION_VERSION, randomUUID());
 }
 
-export function rotateRestoredPasswordSessions(db, settings) {
-  if ((readRaw(db).password ?? null) === (settings?.password ?? null)) return false;
-  rotatePasswordSessions(db);
+export async function rotateRestoredPasswordSessions(db, settings) {
+  const current = await readRawFromAdapter(db);
+  if ((current.password ?? null) === (settings?.password ?? null)) return false;
+  await rotatePasswordSessions(db);
   return true;
 }
 
@@ -180,13 +178,14 @@ function httpsIssuer(value) {
 
 // Record a single upgrade decision, including an empty decision for new installs.
 export async function preserveLegacyOidcIssuer(db) {
-  if (getMetaSync(db, LEGACY_OIDC_ISSUER) !== null) return;
-  const settings = parseJson(db.get(`SELECT data FROM settings WHERE id = 1`)?.data, {});
+  if ((await getMetaSync(db, LEGACY_OIDC_ISSUER)) !== null) return;
+  const row = await db.get(`SELECT data FROM settings WHERE id = 1`);
+  const settings = parseJson(row?.data, {});
   const active = OIDC_MODES.includes(settings?.authMode) && (settings.ssoType || "oidc") === "oidc";
   const issuer = active && isOidcConfigured(settings) ? httpsIssuer(settings.oidcIssuerUrl) : "";
   const internal = issuer && await isInternalOnlyHost(new URL(issuer).hostname);
   const value = internal === null ? PENDING_DNS + issuer : internal ? issuer : "";
-  db.run(`INSERT INTO _meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING`,
+  await db.run(`INSERT INTO _meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO NOTHING`,
     [LEGACY_OIDC_ISSUER, value]);
 }
 
@@ -194,21 +193,21 @@ export async function isLegacyOidcIssuer(issuer) {
   const candidate = httpsIssuer(issuer.href);
   if (!candidate) return false;
   const db = await getAdapter();
-  const stored = getMetaSync(db, LEGACY_OIDC_ISSUER);
+  const stored = await getMetaSync(db, LEGACY_OIDC_ISSUER);
   if (stored !== PENDING_DNS + candidate) return stored === candidate;
 
   const internal = await isInternalOnlyHost(issuer.hostname);
   if (internal === null) return false;
   // A concurrent issuer change must win over a late DNS response.
-  db.run(`UPDATE _meta SET value = ? WHERE key = ? AND value = ?`,
+  await db.run(`UPDATE _meta SET value = ? WHERE key = ? AND value = ?`,
     [internal ? candidate : "", LEGACY_OIDC_ISSUER, stored]);
-  return getMetaSync(db, LEGACY_OIDC_ISSUER) === candidate;
+  return (await getMetaSync(db, LEGACY_OIDC_ISSUER)) === candidate;
 }
 
 // A replacement or restore may retire the exception, never grant a new one.
-export function retainLegacyOidcIssuer(db, issuerUrl) {
+export async function retainLegacyOidcIssuer(db, issuerUrl) {
   const issuer = httpsIssuer(issuerUrl);
-  db.run(`UPDATE _meta SET value = '' WHERE key = ? AND value NOT IN ('', ?, ?)`,
+  await db.run(`UPDATE _meta SET value = '' WHERE key = ? AND value NOT IN ('', ?, ?)`,
     [LEGACY_OIDC_ISSUER, issuer, PENDING_DNS + issuer]);
 }
 
@@ -490,12 +489,12 @@ export async function updateSettings(updates, validateUpdate) {
     const db = await getAdapter();
     let next;
     const passwordUpdate = Object.hasOwn(updates, "password");
-    db.transaction(function () {
-      const current = readRaw(db);
+    await db.transaction(async () => {
+      const current = await readRawFromAdapter(db);
       next = { ...current, ...updates };
       validateUpdate?.(current, next);
-      if (passwordUpdate) rotatePasswordSessions(db);
-      if (current.oidcIssuerUrl !== next.oidcIssuerUrl) retainLegacyOidcIssuer(db, next.oidcIssuerUrl);
+      if (passwordUpdate) await rotatePasswordSessions(db);
+      if (current.oidcIssuerUrl !== next.oidcIssuerUrl) await retainLegacyOidcIssuer(db, next.oidcIssuerUrl);
       // Legacy clients edit only the active preset's system text, never its pairs.
       if (typeof updates.customPrompt === "string" && !updates.customPromptConfig) {
         const config = current.customPromptConfig;
@@ -505,7 +504,7 @@ export async function updateSettings(updates, validateUpdate) {
       }
       if (next.customPromptConfig) delete next.customPrompt;
       next = withoutPasswordInputs(next);
-      db.run(
+      await db.run(
         `INSERT INTO settings(id, data) VALUES(1, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data`,
         [stringifyJson(next)],
       );

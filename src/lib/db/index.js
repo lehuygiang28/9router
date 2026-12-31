@@ -106,8 +106,8 @@ export async function importDb(payload) {
   const db = await getAdapter();
 
   const passwordChanged = await db.transaction(async () => {
-    const changed = rotateRestoredPasswordSessions(db, payload.settings);
-    retainLegacyOidcIssuer(db, payload.settings?.oidcIssuerUrl);
+    const changed = await rotateRestoredPasswordSessions(db, payload.settings);
+    await retainLegacyOidcIssuer(db, payload.settings?.oidcIssuerUrl);
     // Wipe all tables (keep _meta)
     await db.run(`DELETE FROM settings`);
     await db.run(`DELETE FROM providerConnections`);
