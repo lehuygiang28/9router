@@ -49,7 +49,6 @@ jobs:
             combo-credit-fallback.test.js
             devin-cli-executor.test.js
             db-benchmark.test.js
-            db-null-byte-params.test.js
             embeddings.cloud.test.js
             headroom-responses-format.test.js
             kiro-external-idp.test.js
@@ -64,8 +63,6 @@ jobs:
             oauth-cursor-auto-import.test.js
             openai-to-claude.test.js
             qoder-proxy-replay.test.js
-            reasoningContentInjector.test.js
-            time.test.js
             token-refresh-generic.test.js
             translator-request-normalization.test.js
             v1-models-systemone.test.js
