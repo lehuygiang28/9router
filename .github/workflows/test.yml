@@ -72,7 +72,7 @@ jobs:
             xai-oauth-service.test.js
             zed-live-models.test.js
           )
-          ARGS=(npx vitest run unit/ --pool=forks)
+          ARGS=(npx vitest run unit/)
           for f in "${EXCLUDES[@]}"; do
             ARGS+=(--exclude "**/$f")
           done
